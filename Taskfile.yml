@@ -1,0 +1,37 @@
+version: "3"
+
+tasks:
+  default:
+    cmds:
+      - task -l
+
+  build:
+    desc: Build the project
+    cmds:
+      - zig build
+
+  test:
+    desc: Run tests
+    cmds:
+      - zig build test
+
+  fmt:
+    desc: Format Zig code
+    cmds:
+      - zig fmt .
+
+  run:
+    desc: Build and run the executable
+    cmds:
+      - zig build run
+
+  check:
+    desc: Check format without modifying files and run tests
+    cmds:
+      - zig fmt --check .
+      - zig build test
+
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - rm -rf .zig-cache zig-out
