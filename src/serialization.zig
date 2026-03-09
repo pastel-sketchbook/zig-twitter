@@ -190,6 +190,24 @@ pub fn usersToJsonString(users: []const UserProfile, allocator: Allocator) ![]co
     return try stringifyPretty(.{ .array = arr }, allocator);
 }
 
+/// Deserialize a JSON array string into a slice of Tweets.
+/// Caller owns the returned slice; individual tweet strings reference the
+/// parsed JSON source kept alive by the arena allocator.
+pub fn tweetsFromJsonString(json_str: []const u8, allocator: Allocator) ![]Tweet {
+    const parsed = try json.parseFromSlice(json.Value, allocator, json_str, .{});
+    const arr = switch (parsed.value) {
+        .array => |a| a,
+        else => return error.InvalidJson,
+    };
+
+    var tweets = std.ArrayListUnmanaged(Tweet){};
+    for (arr.items) |item| {
+        const tweet = try tweetFromJson(item);
+        try tweets.append(allocator, tweet);
+    }
+    return try tweets.toOwnedSlice(allocator);
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────
 
 fn mediaTypeToString(mt: MediaType) []const u8 {
@@ -392,6 +410,67 @@ test "userProfileToJson round-trip" {
     try testing.expectEqualStrings("Builder", obj.get("bio").?.string);
     try testing.expectEqual(@as(i64, 5000), obj.get("followers").?.integer);
     try testing.expect(obj.get("verified").?.bool);
+}
+
+test "tweetsFromJsonString parses JSON array back to tweets" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Create tweets, serialize, then deserialize
+    const tweets = [_]Tweet{
+        .{
+            .id = "100",
+            .text = "Hello from tweet one",
+            .author = .{ .id = "1", .name = "Alice", .screen_name = "alice" },
+            .metrics = .{ .likes = 42, .retweets = 7 },
+            .created_at = "2024-06-01",
+            .lang = "en",
+            .score = 10.5,
+        },
+        .{
+            .id = "200",
+            .text = "Second tweet here",
+            .author = .{ .id = "2", .name = "Bob", .screen_name = "bob", .verified = true },
+            .metrics = .{ .views = 9999 },
+            .created_at = "2024-06-02",
+            .is_retweet = true,
+            .retweeted_by = "charlie",
+        },
+    };
+
+    const json_str = try tweetsToJsonString(&tweets, alloc);
+    const restored = try tweetsFromJsonString(json_str, alloc);
+
+    try testing.expectEqual(@as(usize, 2), restored.len);
+    try testing.expectEqualStrings("100", restored[0].id);
+    try testing.expectEqualStrings("Hello from tweet one", restored[0].text);
+    try testing.expectEqualStrings("alice", restored[0].author.screen_name);
+    try testing.expectEqual(@as(u64, 42), restored[0].metrics.likes);
+    try testing.expectEqual(@as(f64, 10.5), restored[0].score);
+
+    try testing.expectEqualStrings("200", restored[1].id);
+    try testing.expect(restored[1].is_retweet);
+    try testing.expectEqualStrings("charlie", restored[1].retweeted_by.?);
+    try testing.expect(restored[1].author.verified);
+}
+
+test "tweetsFromJsonString rejects non-array JSON" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = tweetsFromJsonString("{\"id\": \"1\"}", alloc);
+    try testing.expectError(error.InvalidJson, result);
+}
+
+test "tweetsFromJsonString handles empty array" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const restored = try tweetsFromJsonString("[]", alloc);
+    try testing.expectEqual(@as(usize, 0), restored.len);
 }
 
 test "usersToJsonString produces JSON array" {
