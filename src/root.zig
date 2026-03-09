@@ -5,6 +5,9 @@ pub const models = @import("models.zig");
 pub const constants = @import("constants.zig");
 pub const config = @import("config.zig");
 pub const serialization = @import("serialization.zig");
+pub const auth = @import("auth.zig");
+pub const filter = @import("filter.zig");
+pub const formatter = @import("formatter.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());
