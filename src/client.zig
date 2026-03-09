@@ -659,10 +659,13 @@ pub fn parseUserListEntries(allocator: Allocator, instructions: json.Value) !Use
 
 // ── Header Building ───────────────────────────────────────────────────
 
+/// HTTP method for header building.
+pub const HttpMethod = enum { GET, POST };
+
 /// Build authenticated headers for Twitter API requests.
 /// Returns headers as std.http.Header slices compatible with std.http.Client.
 /// Caller owns the returned memory (all strings allocated with the given allocator).
-pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: enum { GET, POST }) ![]const std.http.Header {
+pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: HttpMethod) ![]const std.http.Header {
     const cookie_header = try cookies.cookieHeader(allocator);
 
     var headers: std.ArrayListUnmanaged(std.http.Header) = .{};
@@ -744,7 +747,7 @@ pub const TwitterClient = struct {
 
     /// Build the full set of HTTP headers for a request.
     /// Caller owns returned memory.
-    pub fn getHeaders(self: *const TwitterClient, method: enum { GET, POST }) ![]const std.http.Header {
+    pub fn getHeaders(self: *const TwitterClient, method: HttpMethod) ![]const std.http.Header {
         return buildHeaders(self.allocator, self.cookies, method);
     }
 
@@ -834,7 +837,7 @@ pub const TwitterClient = struct {
                 // Network-level error
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
-                    std.time.sleep(delay * std.time.ns_per_ms);
+                    std.Thread.sleep(delay * std.time.ns_per_ms);
                     continue;
                 }
                 return error.NetworkError;
@@ -847,7 +850,7 @@ pub const TwitterClient = struct {
                 response_buf.deinit();
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
-                    std.time.sleep(delay * std.time.ns_per_ms);
+                    std.Thread.sleep(delay * std.time.ns_per_ms);
                     continue;
                 }
                 return error.RateLimited;
@@ -875,7 +878,7 @@ pub const TwitterClient = struct {
                 self.allocator.free(body);
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
-                    std.time.sleep(delay * std.time.ns_per_ms);
+                    std.Thread.sleep(delay * std.time.ns_per_ms);
                     continue;
                 }
                 return error.RateLimited;
@@ -1246,11 +1249,9 @@ pub const TwitterClient = struct {
 
             // Merge extra variables
             if (opts.extra_variables != .null) {
-                if (opts.extra_variables.object.iterator().next()) |_| {
-                    var it = opts.extra_variables.object.iterator();
-                    while (it.next()) |entry| {
-                        try variables.put(entry.key_ptr.*, entry.value_ptr.*);
-                    }
+                var it = opts.extra_variables.object.iterator();
+                while (it.next()) |entry| {
+                    try variables.put(entry.key_ptr.*, entry.value_ptr.*);
                 }
             }
 
@@ -1293,7 +1294,7 @@ pub const TwitterClient = struct {
 
             // Rate limit delay between pages
             if (tweets.items.len < count and self.request_delay_ms > 0) {
-                std.time.sleep(self.request_delay_ms * std.time.ns_per_ms);
+                std.Thread.sleep(self.request_delay_ms * std.time.ns_per_ms);
             }
         }
 
@@ -1357,7 +1358,7 @@ pub const TwitterClient = struct {
             if (new_count == 0 or cursor == null) break;
 
             if (users.items.len < count and self.request_delay_ms > 0) {
-                std.time.sleep(self.request_delay_ms * std.time.ns_per_ms);
+                std.Thread.sleep(self.request_delay_ms * std.time.ns_per_ms);
             }
         }
 
