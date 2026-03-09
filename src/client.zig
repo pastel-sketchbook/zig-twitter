@@ -612,9 +612,8 @@ pub fn parseTimelineEntries(allocator: Allocator, instructions: json.Value) !Tim
 
 /// Parse user list instructions (followers/following) into UserProfiles and cursor.
 /// Equivalent to Python `_fetch_user_list`'s inner parsing loop.
-pub fn parseUserListEntries(instructions: json.Value) UserListParseResult {
-    var users_buf: [200]UserProfile = undefined;
-    var user_count: usize = 0;
+pub fn parseUserListEntries(allocator: Allocator, instructions: json.Value) !UserListParseResult {
+    var users: std.ArrayListUnmanaged(UserProfile) = .{};
     var next_cursor: ?[]const u8 = null;
 
     const inst_arr = switch (instructions) {
@@ -638,10 +637,7 @@ pub fn parseUserListEntries(instructions: json.Value) UserListParseResult {
                 const user_results = deepGet(item, &.{ key("user_results"), key("result") });
                 if (user_results != .null) {
                     if (parseUserResult(user_results)) |user| {
-                        if (user_count < users_buf.len) {
-                            users_buf[user_count] = user;
-                            user_count += 1;
-                        }
+                        try users.append(allocator, user);
                     }
                 }
             } else if (std.mem.eql(u8, entry_type, "TimelineTimelineCursor")) {
@@ -655,7 +651,7 @@ pub fn parseUserListEntries(instructions: json.Value) UserListParseResult {
     }
 
     return .{
-        .users = users_buf[0..user_count],
+        .users = users.items,
         .next_cursor = next_cursor,
     };
 }
