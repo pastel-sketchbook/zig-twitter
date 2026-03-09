@@ -1,0 +1,10 @@
+.{
+    .fingerprint = 0x65fa3dee726fbada,
+    .name = .zig_twitter,
+    .version = "0.1.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
