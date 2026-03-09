@@ -17,6 +17,7 @@ const MediaType = models.MediaType;
 const UserProfile = models.UserProfile;
 
 const constants = @import("constants.zig");
+const config = @import("config.zig");
 const auth_mod = @import("auth.zig");
 
 // ── JSON Helpers ──────────────────────────────────────────────────────
@@ -704,6 +705,12 @@ pub const TwitterAPIError = error{
     NetworkError,
 };
 
+/// Result from an API request: parsed JSON and the HTTP status code.
+pub const ApiResponse = struct {
+    body: []const u8,
+    status: std.http.Status,
+};
+
 /// Twitter GraphQL API client using cookie authentication.
 pub const TwitterClient = struct {
     cookies: auth_mod.Cookies,
@@ -712,12 +719,13 @@ pub const TwitterClient = struct {
     max_retries: u32,
     retry_base_delay_ms: u64,
     max_count: u32,
+    http_client: std.http.Client,
 
     const absolute_max_count: u32 = 500;
 
     /// Initialize a TwitterClient from cookies and optional rate limit config.
-    pub fn init(allocator: Allocator, cookies: auth_mod.Cookies, rate_limit: ?@import("config.zig").RateLimitConfig) TwitterClient {
-        const rl = rate_limit orelse @import("config.zig").RateLimitConfig{};
+    pub fn init(allocator: Allocator, cookies: auth_mod.Cookies, rate_limit: ?config.RateLimitConfig) TwitterClient {
+        const rl = rate_limit orelse config.RateLimitConfig{};
         return .{
             .cookies = cookies,
             .allocator = allocator,
@@ -725,7 +733,13 @@ pub const TwitterClient = struct {
             .max_retries = rl.max_retries,
             .retry_base_delay_ms = @intFromFloat(rl.retry_base_delay * 1000.0),
             .max_count = @min(rl.max_count, absolute_max_count),
+            .http_client = .{ .allocator = allocator },
         };
+    }
+
+    /// Release resources held by the HTTP client.
+    pub fn deinit(self: *TwitterClient) void {
+        self.http_client.deinit();
     }
 
     /// Build the full set of HTTP headers for a request.
@@ -769,7 +783,6 @@ pub const TwitterClient = struct {
         try body.put("queryId", .{ .string = operation.fallbackQueryId() });
 
         if (include_features) {
-            // Build features as a json.Value object
             var features_obj = json.ObjectMap.init(self.allocator);
             for (constants.default_features) |f| {
                 try features_obj.put(f.key, .{ .bool = f.value });
@@ -784,6 +797,574 @@ pub const TwitterClient = struct {
     pub fn capCount(self: *const TwitterClient, requested: u32) u32 {
         if (requested == 0) return 0;
         return @min(requested, self.max_count);
+    }
+
+    // ── HTTP Execution Layer ──────────────────────────────────────────
+
+    /// Core HTTP request method with retry and exponential backoff.
+    /// Handles HTTP 429 (rate limit) and JSON error code 88 (rate limit).
+    /// Returns the response body as a string. Caller owns the returned memory.
+    pub fn apiRequest(
+        self: *TwitterClient,
+        url: []const u8,
+        method: std.http.Method,
+        payload: ?[]const u8,
+    ) !ApiResponse {
+        const headers = try self.getHeaders(if (method == .POST) .POST else .GET);
+        defer self.allocator.free(headers);
+
+        var last_status: std.http.Status = .ok;
+
+        for (0..self.max_retries + 1) |attempt| {
+            // Build a writer to capture the response body
+            var response_buf: std.Io.Writer.Allocating = .init(self.allocator);
+            errdefer response_buf.deinit();
+
+            const result = self.http_client.fetch(.{
+                .location = .{ .url = url },
+                .method = method,
+                .payload = payload,
+                .extra_headers = headers,
+                .response_writer = &response_buf.writer,
+                .headers = .{
+                    .user_agent = .omit, // we set it in extra_headers
+                    .accept_encoding = .omit,
+                },
+            }) catch {
+                // Network-level error
+                if (attempt < self.max_retries) {
+                    const delay = self.retryDelay(attempt);
+                    std.time.sleep(delay * std.time.ns_per_ms);
+                    continue;
+                }
+                return error.NetworkError;
+            };
+
+            last_status = result.status;
+
+            // Rate limited at HTTP level
+            if (result.status == .too_many_requests) {
+                response_buf.deinit();
+                if (attempt < self.max_retries) {
+                    const delay = self.retryDelay(attempt);
+                    std.time.sleep(delay * std.time.ns_per_ms);
+                    continue;
+                }
+                return error.RateLimited;
+            }
+
+            // Other HTTP errors
+            if (@intFromEnum(result.status) >= 400) {
+                response_buf.deinit();
+                return switch (result.status) {
+                    .unauthorized, .forbidden => error.Unauthorized,
+                    .not_found => error.NotFound,
+                    else => error.HttpError,
+                };
+            }
+
+            // Extract the response body
+            const body = response_buf.toOwnedSlice() catch {
+                response_buf.deinit();
+                return error.NetworkError;
+            };
+            errdefer self.allocator.free(body);
+
+            // Check for JSON-level rate limit error (code 88)
+            if (self.checkJsonRateLimit(body)) {
+                self.allocator.free(body);
+                if (attempt < self.max_retries) {
+                    const delay = self.retryDelay(attempt);
+                    std.time.sleep(delay * std.time.ns_per_ms);
+                    continue;
+                }
+                return error.RateLimited;
+            }
+
+            return .{ .body = body, .status = result.status };
+        }
+
+        // Exhausted retries
+        if (@intFromEnum(last_status) == 429) return error.RateLimited;
+        return error.HttpError;
+    }
+
+    /// Check if a JSON response contains a rate limit error (code 88).
+    fn checkJsonRateLimit(self: *const TwitterClient, body: []const u8) bool {
+        _ = self;
+        const parsed = std.json.parseFromSlice(std.json.Value, std.heap.page_allocator, body, .{}) catch return false;
+        defer parsed.deinit();
+        const errors_val = deepGet(parsed.value, &.{ key("errors"), idx(0), key("code") });
+        return asInt(errors_val, 0) == 88;
+    }
+
+    /// Compute retry delay with exponential backoff and jitter.
+    fn retryDelay(self: *const TwitterClient, attempt: usize) u64 {
+        // base_delay * 2^attempt + small jitter
+        const base = self.retry_base_delay_ms;
+        const shift: u6 = @intCast(@min(attempt, 10));
+        const exponential = base *| (@as(u64, 1) << shift);
+        // Add deterministic pseudo-jitter based on attempt number
+        const jitter = (attempt + 1) * 500; // 500ms, 1000ms, 1500ms...
+        return exponential + jitter;
+    }
+
+    /// Make an authenticated GET request.
+    pub fn apiGet(self: *TwitterClient, url: []const u8) !ApiResponse {
+        return self.apiRequest(url, .GET, null);
+    }
+
+    /// Make an authenticated GraphQL GET request.
+    pub fn graphqlGet(
+        self: *TwitterClient,
+        operation: constants.Operation,
+        variables: json.Value,
+        field_toggles: ?json.Value,
+    ) !json.Value {
+        const url = try self.buildGetUrl(operation, variables, field_toggles);
+        defer self.allocator.free(url);
+
+        const response = try self.apiGet(url);
+        defer self.allocator.free(response.body);
+
+        const parsed = std.json.parseFromSlice(json.Value, self.allocator, response.body, .{}) catch
+            return error.InvalidJson;
+        // Note: caller takes ownership via the arena pattern — the parsed.value
+        // references memory owned by parsed. We leak the parser here because the
+        // caller will use an arena allocator that cleans up everything.
+        return parsed.value;
+    }
+
+    /// Make an authenticated GraphQL POST request.
+    pub fn graphqlPost(
+        self: *TwitterClient,
+        operation: constants.Operation,
+        variables: json.Value,
+        include_features: bool,
+    ) !json.Value {
+        const body_str = try self.buildPostBody(operation, variables, include_features);
+        defer self.allocator.free(body_str);
+
+        const url = try operation.graphqlUrl(self.allocator);
+        defer self.allocator.free(url);
+
+        const response = try self.apiRequest(url, .POST, body_str);
+        defer self.allocator.free(response.body);
+
+        const parsed = std.json.parseFromSlice(json.Value, self.allocator, response.body, .{}) catch
+            return error.InvalidJson;
+        return parsed.value;
+    }
+
+    // ── High-Level Fetch Methods ──────────────────────────────────────
+
+    /// Fetch home timeline ("For You" feed).
+    pub fn fetchHomeTimeline(self: *TwitterClient, count_req: u32) ![]Tweet {
+        return self.fetchTimeline(.home_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
+        });
+    }
+
+    /// Fetch following feed (latest/chronological).
+    pub fn fetchFollowingFeed(self: *TwitterClient, count_req: u32) ![]Tweet {
+        return self.fetchTimeline(.home_latest_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
+        });
+    }
+
+    /// Fetch bookmarks.
+    pub fn fetchBookmarks(self: *TwitterClient, count_req: u32) ![]Tweet {
+        return self.fetchTimeline(.bookmarks, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("bookmark_timeline_v2"), key("timeline"), key("instructions") },
+            .alt_instructions_path = &.{ key("data"), key("bookmark_timeline"), key("timeline"), key("instructions") },
+        });
+    }
+
+    /// Fetch a user's tweets by user ID.
+    pub fn fetchUserTweets(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]Tweet {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("userId", .{ .string = user_id });
+        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put("withVoice", .{ .bool = true });
+        try extra.put("withV2Timeline", .{ .bool = true });
+        return self.fetchTimeline(.user_tweets, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+        });
+    }
+
+    /// Fetch a user's liked tweets by user ID.
+    pub fn fetchUserLikes(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]Tweet {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("userId", .{ .string = user_id });
+        try extra.put("includePromotedContent", .{ .bool = false });
+        try extra.put("withClientEventToken", .{ .bool = false });
+        try extra.put("withBirdwatchNotes", .{ .bool = false });
+        try extra.put("withVoice", .{ .bool = true });
+        return self.fetchTimeline(.likes, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+        });
+    }
+
+    /// Search tweets by query.
+    pub fn fetchSearch(self: *TwitterClient, query_str: []const u8, count_req: u32, product: []const u8) ![]Tweet {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("rawQuery", .{ .string = query_str });
+        try extra.put("querySource", .{ .string = "typed_query" });
+        try extra.put("product", .{ .string = product });
+        return self.fetchTimeline(.search_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("search_by_raw_query"), key("search_timeline"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+        });
+    }
+
+    /// Fetch tweet detail (single tweet with replies).
+    pub fn fetchTweetDetail(self: *TwitterClient, tweet_id: []const u8, count_req: u32) ![]Tweet {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("focalTweetId", .{ .string = tweet_id });
+        try extra.put("referrer", .{ .string = "tweet" });
+        try extra.put("with_rux_injections", .{ .bool = false });
+        try extra.put("includePromotedContent", .{ .bool = true });
+        try extra.put("rankingMode", .{ .string = "Relevance" });
+        try extra.put("withCommunity", .{ .bool = true });
+        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put("withBirdwatchNotes", .{ .bool = true });
+        try extra.put("withVoice", .{ .bool = true });
+
+        var ft = json.ObjectMap.init(self.allocator);
+        try ft.put("withArticleRichContentState", .{ .bool = true });
+        try ft.put("withArticlePlainText", .{ .bool = false });
+        try ft.put("withGrokAnalyze", .{ .bool = false });
+        try ft.put("withDisallowedReplyControls", .{ .bool = false });
+
+        return self.fetchTimeline(.tweet_detail, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("threaded_conversation_with_injections_v2"), key("instructions") },
+            .alt_instructions_path = &.{ key("data"), key("tweetResult"), key("result"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+            .field_toggles = .{ .object = ft },
+        });
+    }
+
+    /// Fetch a Twitter List's timeline.
+    pub fn fetchListTimeline(self: *TwitterClient, list_id: []const u8, count_req: u32) ![]Tweet {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("listId", .{ .string = list_id });
+        return self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("list"), key("tweets_timeline"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+        });
+    }
+
+    /// Fetch a user profile by screen name.
+    pub fn fetchUser(self: *TwitterClient, screen_name: []const u8) !UserProfile {
+        // UserByScreenName uses a custom features set (smaller than default)
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("screen_name", .{ .string = screen_name });
+        try variables.put("withSafetyModeUserFields", .{ .bool = true });
+
+        // Build custom features JSON for this endpoint
+        const user_features: []const constants.FeatureFlag = &.{
+            .{ .key = "hidden_profile_subscriptions_enabled", .value = true },
+            .{ .key = "rweb_tipjar_consumption_enabled", .value = true },
+            .{ .key = "responsive_web_graphql_exclude_directive_enabled", .value = true },
+            .{ .key = "verified_phone_label_enabled", .value = false },
+            .{ .key = "subscriptions_verification_info_is_identity_verified_enabled", .value = true },
+            .{ .key = "subscriptions_verification_info_verified_since_enabled", .value = true },
+            .{ .key = "highlights_tweets_tab_ui_enabled", .value = true },
+            .{ .key = "responsive_web_twitter_article_notes_tab_enabled", .value = true },
+            .{ .key = "subscriptions_feature_can_gift_premium", .value = true },
+            .{ .key = "creator_subscriptions_tweet_preview_api_enabled", .value = true },
+            .{ .key = "responsive_web_graphql_skip_user_profile_image_extensions_enabled", .value = false },
+            .{ .key = "responsive_web_graphql_timeline_navigation_enabled", .value = true },
+        };
+
+        // Build URL manually with custom features
+        const vars_json = try jsonToCompact(self.allocator, .{ .object = variables });
+        defer self.allocator.free(vars_json);
+        const feats_json = try featuresToJson(self.allocator, user_features);
+        defer self.allocator.free(feats_json);
+        const url = try buildGraphqlUrl(self.allocator, .user_by_screen_name, vars_json, feats_json, null);
+        defer self.allocator.free(url);
+
+        const response = try self.apiGet(url);
+        defer self.allocator.free(response.body);
+
+        const parsed = std.json.parseFromSlice(json.Value, self.allocator, response.body, .{}) catch
+            return error.InvalidJson;
+        _ = &parsed; // parsed data lives in allocator
+
+        const result = deepGet(parsed.value, &.{ key("data"), key("user"), key("result") });
+        if (result == .null) return error.NotFound;
+
+        return parseUserResult(result) orelse error.NotFound;
+    }
+
+    /// Fetch a user's followers by user ID.
+    pub fn fetchFollowers(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]UserProfile {
+        return self.fetchUserList(.followers, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") });
+    }
+
+    /// Fetch accounts a user is following by user ID.
+    pub fn fetchFollowing(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]UserProfile {
+        return self.fetchUserList(.following, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") });
+    }
+
+    // ── Write Methods ─────────────────────────────────────────────────
+
+    /// Create a new tweet. Returns the new tweet's ID.
+    pub fn createTweet(self: *TwitterClient, text: []const u8, reply_to_id: ?[]const u8) ![]const u8 {
+        var media_obj = json.ObjectMap.init(self.allocator);
+        try media_obj.put("media_entities", .{ .array = json.Array.init(self.allocator) });
+        try media_obj.put("possibly_sensitive", .{ .bool = false });
+
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_text", .{ .string = text });
+        try variables.put("media", .{ .object = media_obj });
+        try variables.put("semantic_annotation_ids", .{ .array = json.Array.init(self.allocator) });
+        try variables.put("dark_request", .{ .bool = false });
+
+        if (reply_to_id) |rid| {
+            var reply_obj = json.ObjectMap.init(self.allocator);
+            try reply_obj.put("in_reply_to_tweet_id", .{ .string = rid });
+            try reply_obj.put("exclude_reply_user_ids", .{ .array = json.Array.init(self.allocator) });
+            try variables.put("reply", .{ .object = reply_obj });
+        }
+
+        const data = try self.graphqlPost(.create_tweet, .{ .object = variables }, true);
+
+        const tweet_id = asStr(deepGet(data, &.{
+            key("data"), key("create_tweet"), key("tweet_results"), key("result"), key("rest_id"),
+        }), "");
+        if (tweet_id.len == 0) return error.ApiError;
+        return tweet_id;
+    }
+
+    /// Delete a tweet by ID.
+    pub fn deleteTweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        try variables.put("dark_request", .{ .bool = false });
+        _ = try self.graphqlPost(.delete_tweet, .{ .object = variables }, false);
+    }
+
+    /// Like a tweet.
+    pub fn likeTweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        _ = try self.graphqlPost(.favorite_tweet, .{ .object = variables }, false);
+    }
+
+    /// Unlike a tweet.
+    pub fn unlikeTweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        try variables.put("dark_request", .{ .bool = false });
+        _ = try self.graphqlPost(.unfavorite_tweet, .{ .object = variables }, false);
+    }
+
+    /// Retweet a tweet.
+    pub fn retweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        try variables.put("dark_request", .{ .bool = false });
+        _ = try self.graphqlPost(.create_retweet, .{ .object = variables }, false);
+    }
+
+    /// Undo a retweet.
+    pub fn unretweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("source_tweet_id", .{ .string = tweet_id });
+        try variables.put("dark_request", .{ .bool = false });
+        _ = try self.graphqlPost(.delete_retweet, .{ .object = variables }, false);
+    }
+
+    /// Bookmark a tweet.
+    pub fn bookmarkTweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        _ = try self.graphqlPost(.create_bookmark, .{ .object = variables }, false);
+    }
+
+    /// Remove a bookmark.
+    pub fn unbookmarkTweet(self: *TwitterClient, tweet_id: []const u8) !void {
+        var variables = json.ObjectMap.init(self.allocator);
+        try variables.put("tweet_id", .{ .string = tweet_id });
+        _ = try self.graphqlPost(.delete_bookmark, .{ .object = variables }, false);
+    }
+
+    // ── Internal: Paginated Fetch ─────────────────────────────────────
+
+    const TimelineFetchOptions = struct {
+        get_instructions_path: []const PathKey,
+        alt_instructions_path: ?[]const PathKey = null,
+        extra_variables: json.Value = .null,
+        override_base_variables: bool = false,
+        field_toggles: ?json.Value = null,
+    };
+
+    /// Generic paginated timeline fetcher.
+    /// Mirrors Python's `_fetch_timeline`: pages through results with cursor,
+    /// deduplicates by tweet ID, respects count cap.
+    fn fetchTimeline(
+        self: *TwitterClient,
+        operation: constants.Operation,
+        count_req: u32,
+        opts: TimelineFetchOptions,
+    ) ![]Tweet {
+        const count = self.capCount(count_req);
+        if (count == 0) return &.{};
+
+        var tweets: std.ArrayListUnmanaged(Tweet) = .{};
+        var seen_ids = std.StringHashMapUnmanaged(void){};
+        var cursor: ?[]const u8 = null;
+
+        // max_attempts prevents infinite loops
+        const max_attempts: u32 = @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(count)) / 20.0))) + 2;
+        var attempts: u32 = 0;
+
+        while (tweets.items.len < count and attempts < max_attempts) {
+            attempts += 1;
+
+            // Build variables for this page
+            var variables = json.ObjectMap.init(self.allocator);
+            const remaining: u32 = count - @as(u32, @intCast(tweets.items.len));
+            const page_count: u32 = @min(remaining + 5, 40);
+
+            if (opts.override_base_variables) {
+                try variables.put("count", .{ .integer = @intCast(page_count) });
+            } else {
+                try variables.put("count", .{ .integer = @intCast(page_count) });
+                try variables.put("includePromotedContent", .{ .bool = false });
+                try variables.put("latestControlAvailable", .{ .bool = true });
+                try variables.put("requestContext", .{ .string = "launch" });
+            }
+
+            // Merge extra variables
+            if (opts.extra_variables != .null) {
+                if (opts.extra_variables.object.iterator().next()) |_| {
+                    var it = opts.extra_variables.object.iterator();
+                    while (it.next()) |entry| {
+                        try variables.put(entry.key_ptr.*, entry.value_ptr.*);
+                    }
+                }
+            }
+
+            // Add cursor for pagination
+            if (cursor) |c| {
+                try variables.put("cursor", .{ .string = c });
+            }
+
+            // Execute the request
+            const data = try self.graphqlGet(operation, .{ .object = variables }, opts.field_toggles);
+
+            // Extract instructions from response
+            var instructions = deepGet(data, opts.get_instructions_path);
+            if (instructions == .null) {
+                if (opts.alt_instructions_path) |alt| {
+                    instructions = deepGet(data, alt);
+                }
+            }
+            if (instructions == .null) break;
+
+            // Parse timeline entries
+            const result = try parseTimelineEntries(self.allocator, instructions);
+
+            // Deduplicate and collect
+            var new_count: usize = 0;
+            for (result.tweets) |tweet| {
+                if (tweet.id.len == 0) continue;
+                const gop = try seen_ids.getOrPut(self.allocator, tweet.id);
+                if (!gop.found_existing) {
+                    try tweets.append(self.allocator, tweet);
+                    new_count += 1;
+                }
+            }
+
+            // Update cursor
+            cursor = result.next_cursor;
+
+            // Break if no new tweets or no cursor
+            if (new_count == 0 or cursor == null) break;
+
+            // Rate limit delay between pages
+            if (tweets.items.len < count and self.request_delay_ms > 0) {
+                std.time.sleep(self.request_delay_ms * std.time.ns_per_ms);
+            }
+        }
+
+        // Trim to requested count
+        if (tweets.items.len > count) {
+            return tweets.items[0..count];
+        }
+        return tweets.items;
+    }
+
+    /// Generic paginated user list fetcher (for followers/following).
+    fn fetchUserList(
+        self: *TwitterClient,
+        operation: constants.Operation,
+        user_id: []const u8,
+        count_req: u32,
+        instructions_path: []const PathKey,
+    ) ![]UserProfile {
+        const count = self.capCount(count_req);
+        if (count == 0) return &.{};
+
+        var users: std.ArrayListUnmanaged(UserProfile) = .{};
+        var seen_ids = std.StringHashMapUnmanaged(void){};
+        var cursor: ?[]const u8 = null;
+
+        const max_attempts: u32 = @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(count)) / 20.0))) + 2;
+        var attempts: u32 = 0;
+
+        while (users.items.len < count and attempts < max_attempts) {
+            attempts += 1;
+
+            var variables = json.ObjectMap.init(self.allocator);
+            const remaining: u32 = count - @as(u32, @intCast(users.items.len));
+            const page_count: u32 = @min(remaining + 5, 40);
+
+            try variables.put("userId", .{ .string = user_id });
+            try variables.put("count", .{ .integer = @intCast(page_count) });
+            try variables.put("includePromotedContent", .{ .bool = false });
+
+            if (cursor) |c| {
+                try variables.put("cursor", .{ .string = c });
+            }
+
+            const data = try self.graphqlGet(operation, .{ .object = variables }, null);
+            const instructions = deepGet(data, instructions_path);
+            if (instructions == .null) break;
+
+            const result = try parseUserListEntries(self.allocator, instructions);
+
+            var new_count: usize = 0;
+            for (result.users) |user| {
+                if (user.id.len == 0) continue;
+                const gop = try seen_ids.getOrPut(self.allocator, user.id);
+                if (!gop.found_existing) {
+                    try users.append(self.allocator, user);
+                    new_count += 1;
+                }
+            }
+
+            cursor = result.next_cursor;
+            if (new_count == 0 or cursor == null) break;
+
+            if (users.items.len < count and self.request_delay_ms > 0) {
+                std.time.sleep(self.request_delay_ms * std.time.ns_per_ms);
+            }
+        }
+
+        if (users.items.len > count) {
+            return users.items[0..count];
+        }
+        return users.items;
     }
 };
 
