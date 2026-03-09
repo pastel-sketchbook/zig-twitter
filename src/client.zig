@@ -1,0 +1,1902 @@
+/// Twitter GraphQL API client.
+///
+/// Ported from Python twitter_cli.client. Provides JSON helpers,
+/// URL construction, response parsers, and the TwitterClient struct
+/// for authenticated API access.
+const std = @import("std");
+const json = std.json;
+const testing = std.testing;
+const Allocator = std.mem.Allocator;
+
+const models = @import("models.zig");
+const Author = models.Author;
+const Metrics = models.Metrics;
+const Tweet = models.Tweet;
+const TweetMedia = models.TweetMedia;
+const MediaType = models.MediaType;
+const UserProfile = models.UserProfile;
+
+const constants = @import("constants.zig");
+const auth_mod = @import("auth.zig");
+
+// ── JSON Helpers ──────────────────────────────────────────────────────
+
+/// Key for deepGet: either a string (object key) or an integer (array index).
+pub const PathKey = union(enum) {
+    str: []const u8,
+    idx: usize,
+};
+
+/// Helper to create a string path key.
+pub fn key(s: []const u8) PathKey {
+    return .{ .str = s };
+}
+
+/// Helper to create an index path key.
+pub fn idx(i: usize) PathKey {
+    return .{ .idx = i };
+}
+
+/// Safely navigate nested JSON values, supporting both object keys and array indices.
+/// Equivalent to Python's `_deep_get(data, *keys)`.
+pub fn deepGet(root: json.Value, path: []const PathKey) json.Value {
+    var current = root;
+    for (path) |p| {
+        switch (p) {
+            .str => |s| {
+                switch (current) {
+                    .object => |obj| {
+                        current = obj.get(s) orelse return .null;
+                    },
+                    else => return .null,
+                }
+            },
+            .idx => |i| {
+                switch (current) {
+                    .array => |arr| {
+                        if (i < arr.items.len) {
+                            current = arr.items[i];
+                        } else {
+                            return .null;
+                        }
+                    },
+                    else => return .null,
+                }
+            },
+        }
+    }
+    return current;
+}
+
+/// Extract a string from a JSON value. Returns fallback if not a string.
+pub fn asStr(value: json.Value, fallback: []const u8) []const u8 {
+    return switch (value) {
+        .string => |s| s,
+        else => fallback,
+    };
+}
+
+/// Extract a boolean from a JSON value. Returns fallback if not a bool.
+pub fn asBool(value: json.Value, fallback: bool) bool {
+    return switch (value) {
+        .bool => |b| b,
+        else => fallback,
+    };
+}
+
+/// Extract an integer from a JSON value. Returns fallback if not numeric.
+pub fn asInt(value: json.Value, fallback: i64) i64 {
+    return switch (value) {
+        .integer => |i| i,
+        .float => |f| @intFromFloat(f),
+        else => fallback,
+    };
+}
+
+/// Extract a u64 from a JSON value. Returns fallback if not numeric or negative.
+pub fn asU64(value: json.Value, fallback: u64) u64 {
+    return switch (value) {
+        .integer => |i| if (i >= 0) @intCast(i) else fallback,
+        .float => |f| if (f >= 0) @intFromFloat(f) else fallback,
+        else => fallback,
+    };
+}
+
+/// Extract a float from a JSON value. Returns fallback if not numeric.
+pub fn asFloat(value: json.Value, fallback: f64) f64 {
+    return switch (value) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => fallback,
+    };
+}
+
+/// Best-effort integer parse, handling commas and float strings.
+/// Equivalent to Python `_parse_int(value, default)`.
+pub fn parseInt(value: json.Value, default: u64) u64 {
+    switch (value) {
+        .integer => |i| return if (i >= 0) @intCast(i) else default,
+        .float => |f| return if (f >= 0) @intFromFloat(f) else default,
+        .string => |s| {
+            // Strip commas and whitespace, parse as float then truncate
+            var buf: [64]u8 = undefined;
+            var len: usize = 0;
+            for (s) |c| {
+                if (c != ',' and c != ' ') {
+                    if (len < buf.len) {
+                        buf[len] = c;
+                        len += 1;
+                    }
+                }
+            }
+            if (len == 0) return default;
+            const trimmed = buf[0..len];
+            const f = std.fmt.parseFloat(f64, trimmed) catch return default;
+            if (f < 0) return default;
+            return @intFromFloat(f);
+        },
+        else => return default,
+    }
+}
+
+// ── URL Construction ──────────────────────────────────────────────────
+
+/// Characters that are NOT percent-encoded (matching Python urllib.parse.quote default).
+/// Unreserved chars: A-Z a-z 0-9 - _ . ~  plus  /
+fn isUnreserved(c: u8) bool {
+    return (c >= 'A' and c <= 'Z') or
+        (c >= 'a' and c <= 'z') or
+        (c >= '0' and c <= '9') or
+        c == '-' or c == '_' or c == '.' or c == '~';
+}
+
+/// Percent-encode a string for URL query parameters.
+/// Matches Python `urllib.parse.quote(s)` behavior (encodes everything except unreserved).
+/// Caller owns the returned memory.
+pub fn percentEncode(allocator: Allocator, input: []const u8) ![]const u8 {
+    const hex = "0123456789ABCDEF";
+    var buf: std.ArrayListUnmanaged(u8) = .{};
+    errdefer buf.deinit(allocator);
+    for (input) |c| {
+        if (isUnreserved(c)) {
+            try buf.append(allocator, c);
+        } else {
+            try buf.append(allocator, '%');
+            try buf.append(allocator, hex[c >> 4]);
+            try buf.append(allocator, hex[c & 0x0F]);
+        }
+    }
+    return buf.toOwnedSlice(allocator);
+}
+
+/// Serialize the compile-time feature flags to compact JSON string.
+/// E.g. `{"key1":true,"key2":false,...}`
+/// Caller owns the returned memory.
+pub fn featuresToJson(allocator: Allocator, features: []const constants.FeatureFlag) ![]const u8 {
+    var buf: std.ArrayListUnmanaged(u8) = .{};
+    errdefer buf.deinit(allocator);
+    try buf.append(allocator, '{');
+    for (features, 0..) |f, i| {
+        if (i > 0) try buf.append(allocator, ',');
+        try buf.append(allocator, '"');
+        try buf.appendSlice(allocator, f.key);
+        try buf.append(allocator, '"');
+        try buf.append(allocator, ':');
+        if (f.value) {
+            try buf.appendSlice(allocator, "true");
+        } else {
+            try buf.appendSlice(allocator, "false");
+        }
+    }
+    try buf.append(allocator, '}');
+    return buf.toOwnedSlice(allocator);
+}
+
+/// Serialize a json.Value to compact JSON string (no whitespace).
+/// Caller owns the returned memory.
+pub fn jsonToCompact(allocator: Allocator, value: json.Value) ![]const u8 {
+    return try std.fmt.allocPrint(allocator, "{f}", .{json.fmt(value, .{})});
+}
+
+/// Build a GraphQL GET URL with encoded variables, features, and optional fieldToggles.
+/// Equivalent to Python `_build_graphql_url`.
+/// Caller owns the returned memory.
+pub fn buildGraphqlUrl(
+    allocator: Allocator,
+    operation: constants.Operation,
+    variables_json: []const u8,
+    features_json: []const u8,
+    field_toggles_json: ?[]const u8,
+) ![]const u8 {
+    const encoded_vars = try percentEncode(allocator, variables_json);
+    defer allocator.free(encoded_vars);
+    const encoded_features = try percentEncode(allocator, features_json);
+    defer allocator.free(encoded_features);
+
+    if (field_toggles_json) |ft| {
+        const encoded_ft = try percentEncode(allocator, ft);
+        defer allocator.free(encoded_ft);
+        return try std.fmt.allocPrint(
+            allocator,
+            "{s}/{s}/{s}?variables={s}&features={s}&fieldToggles={s}",
+            .{
+                constants.graphql_base_url,
+                operation.fallbackQueryId(),
+                operation.name(),
+                encoded_vars,
+                encoded_features,
+                encoded_ft,
+            },
+        );
+    }
+
+    return try std.fmt.allocPrint(
+        allocator,
+        "{s}/{s}/{s}?variables={s}&features={s}",
+        .{
+            constants.graphql_base_url,
+            operation.fallbackQueryId(),
+            operation.name(),
+            encoded_vars,
+            encoded_features,
+        },
+    );
+}
+
+// ── Response Parsers ──────────────────────────────────────────────────
+
+/// Extract the "Bottom" pagination cursor from a timeline content object.
+/// Equivalent to Python `_extract_cursor(content)`.
+pub fn extractCursor(content: json.Value) ?[]const u8 {
+    const cursor_type = asStr(deepGet(content, &.{key("cursorType")}), "");
+    if (std.mem.eql(u8, cursor_type, "Bottom")) {
+        const val = asStr(deepGet(content, &.{key("value")}), "");
+        if (val.len > 0) return val;
+    }
+    return null;
+}
+
+/// Extract Author from user result data.
+/// Equivalent to Python `_extract_author(user_data, user_legacy)`.
+pub fn extractAuthor(user_data: json.Value, user_legacy: json.Value) Author {
+    const user_core = deepGet(user_data, &.{key("core")});
+
+    const core_name = asStr(deepGet(user_core, &.{key("name")}), "");
+    const legacy_name = asStr(deepGet(user_legacy, &.{key("name")}), "");
+    const data_name = asStr(deepGet(user_data, &.{key("name")}), "Unknown");
+
+    const core_screen = asStr(deepGet(user_core, &.{key("screen_name")}), "");
+    const legacy_screen = asStr(deepGet(user_legacy, &.{key("screen_name")}), "");
+    const data_screen = asStr(deepGet(user_data, &.{key("screen_name")}), "unknown");
+
+    // Avatar URL: user_data.avatar.image_url || user_legacy.profile_image_url_https
+    const avatar_url = asStr(deepGet(user_data, &.{ key("avatar"), key("image_url") }), "");
+    const legacy_img = asStr(deepGet(user_legacy, &.{key("profile_image_url_https")}), "");
+
+    const blue_verified = asBool(deepGet(user_data, &.{key("is_blue_verified")}), false);
+    const legacy_verified = asBool(deepGet(user_legacy, &.{key("verified")}), false);
+
+    return .{
+        .id = asStr(deepGet(user_data, &.{key("rest_id")}), ""),
+        .name = if (core_name.len > 0) core_name else if (legacy_name.len > 0) legacy_name else data_name,
+        .screen_name = if (core_screen.len > 0) core_screen else if (legacy_screen.len > 0) legacy_screen else data_screen,
+        .profile_image_url = if (avatar_url.len > 0) avatar_url else legacy_img,
+        .verified = blue_verified or legacy_verified,
+    };
+}
+
+/// Extract media items from tweet legacy data.
+/// Equivalent to Python `_extract_media(legacy)`.
+/// Returns a slice of TweetMedia allocated with the given allocator.
+pub fn extractMedia(allocator: Allocator, legacy: json.Value) ![]const TweetMedia {
+    const media_items = deepGet(legacy, &.{ key("extended_entities"), key("media") });
+    const arr = switch (media_items) {
+        .array => |a| a,
+        else => return &.{},
+    };
+
+    var result: std.ArrayListUnmanaged(TweetMedia) = .{};
+    errdefer result.deinit(allocator);
+
+    for (arr.items) |media_item| {
+        const media_type_str = asStr(deepGet(media_item, &.{key("type")}), "");
+        const width_val = deepGet(media_item, &.{ key("original_info"), key("width") });
+        const height_val = deepGet(media_item, &.{ key("original_info"), key("height") });
+
+        const width: ?u32 = switch (width_val) {
+            .integer => |i| if (i >= 0) @intCast(i) else null,
+            else => null,
+        };
+        const height: ?u32 = switch (height_val) {
+            .integer => |i| if (i >= 0) @intCast(i) else null,
+            else => null,
+        };
+
+        if (std.mem.eql(u8, media_type_str, "photo")) {
+            try result.append(allocator, .{
+                .type = .photo,
+                .url = asStr(deepGet(media_item, &.{key("media_url_https")}), ""),
+                .width = width,
+                .height = height,
+            });
+        } else if (std.mem.eql(u8, media_type_str, "video") or std.mem.eql(u8, media_type_str, "animated_gif")) {
+            const media_type: MediaType = if (std.mem.eql(u8, media_type_str, "video")) .video else .animated_gif;
+
+            // Find best MP4 variant (highest bitrate)
+            const variants = deepGet(media_item, &.{ key("video_info"), key("variants") });
+            const url = findBestMp4(variants) orelse
+                asStr(deepGet(media_item, &.{key("media_url_https")}), "");
+
+            try result.append(allocator, .{
+                .type = media_type,
+                .url = url,
+                .width = width,
+                .height = height,
+            });
+        }
+    }
+
+    return result.toOwnedSlice(allocator);
+}
+
+/// Find the best (highest bitrate) MP4 variant from video_info.variants.
+fn findBestMp4(variants: json.Value) ?[]const u8 {
+    const arr = switch (variants) {
+        .array => |a| a,
+        else => return null,
+    };
+
+    var best_url: ?[]const u8 = null;
+    var best_bitrate: i64 = -1;
+
+    for (arr.items) |variant| {
+        const content_type = asStr(deepGet(variant, &.{key("content_type")}), "");
+        if (std.mem.eql(u8, content_type, "video/mp4")) {
+            const bitrate = asInt(deepGet(variant, &.{key("bitrate")}), 0);
+            if (bitrate > best_bitrate) {
+                best_bitrate = bitrate;
+                const url = asStr(deepGet(variant, &.{key("url")}), "");
+                if (url.len > 0) best_url = url;
+            }
+        }
+    }
+
+    return best_url;
+}
+
+/// Extract expanded URLs from tweet legacy data.
+/// Returns a slice of strings allocated with the given allocator.
+pub fn extractUrls(allocator: Allocator, legacy: json.Value) ![]const []const u8 {
+    const urls_val = deepGet(legacy, &.{ key("entities"), key("urls") });
+    const arr = switch (urls_val) {
+        .array => |a| a,
+        else => return &.{},
+    };
+
+    var result: std.ArrayListUnmanaged([]const u8) = .{};
+    errdefer result.deinit(allocator);
+
+    for (arr.items) |item| {
+        const url = asStr(deepGet(item, &.{key("expanded_url")}), "");
+        if (url.len > 0) {
+            try result.append(allocator, url);
+        }
+    }
+
+    return result.toOwnedSlice(allocator);
+}
+
+// ── Tweet & User Result Parsers ───────────────────────────────────────
+
+/// Parse a single TweetResult JSON object into a Tweet.
+/// Handles TweetWithVisibilityResults wrapper, TweetTombstone, retweets, quoted tweets.
+/// Equivalent to Python `_parse_tweet_result(result, depth)`.
+/// The allocator is used for media/urls/quoted_tweet allocations.
+pub fn parseTweetResult(allocator: Allocator, result_val: json.Value, depth: u32) !?Tweet {
+    if (depth > 2) return null;
+
+    var tweet_data = result_val;
+
+    // Unwrap TweetWithVisibilityResults
+    const typename = asStr(deepGet(result_val, &.{key("__typename")}), "");
+    if (std.mem.eql(u8, typename, "TweetWithVisibilityResults")) {
+        const inner = deepGet(result_val, &.{key("tweet")});
+        if (inner != .null) tweet_data = inner;
+    }
+
+    // Skip tombstones
+    const td_typename = asStr(deepGet(tweet_data, &.{key("__typename")}), "");
+    if (std.mem.eql(u8, td_typename, "TweetTombstone")) return null;
+
+    // Require legacy and core
+    const legacy = deepGet(tweet_data, &.{key("legacy")});
+    const core = deepGet(tweet_data, &.{key("core")});
+    if (legacy != .object or core != .object) return null;
+
+    // Extract user info
+    const user = deepGet(core, &.{ key("user_results"), key("result") });
+    const user_legacy = deepGet(user, &.{key("legacy")});
+    const user_core = deepGet(user, &.{key("core")});
+
+    // Check for retweet
+    const rt_result_raw = deepGet(legacy, &.{ key("retweeted_status_result"), key("result") });
+    const is_retweet = rt_result_raw != .null;
+
+    var actual_data = tweet_data;
+    var actual_legacy = legacy;
+    var actual_user = user;
+    var actual_user_legacy = user_legacy;
+
+    if (is_retweet) {
+        // Unwrap retweet's TweetWithVisibilityResults if needed
+        var rt_result = rt_result_raw;
+        const rt_typename = asStr(deepGet(rt_result, &.{key("__typename")}), "");
+        if (std.mem.eql(u8, rt_typename, "TweetWithVisibilityResults")) {
+            const rt_inner = deepGet(rt_result, &.{key("tweet")});
+            if (rt_inner != .null) rt_result = rt_inner;
+        }
+
+        const rt_legacy = deepGet(rt_result, &.{key("legacy")});
+        const rt_core = deepGet(rt_result, &.{key("core")});
+        if (rt_legacy == .object and rt_core == .object) {
+            actual_data = rt_result;
+            actual_legacy = rt_legacy;
+            actual_user = deepGet(rt_core, &.{ key("user_results"), key("result") });
+            actual_user_legacy = deepGet(actual_user, &.{key("legacy")});
+        }
+    }
+
+    // Extract media, urls
+    const media = try extractMedia(allocator, actual_legacy);
+    const urls = try extractUrls(allocator, actual_legacy);
+
+    // Parse quoted tweet (recursive)
+    const quoted_val = deepGet(actual_data, &.{ key("quoted_status_result"), key("result") });
+    var quoted_tweet: ?*const Tweet = null;
+    if (quoted_val == .object) {
+        if (try parseTweetResult(allocator, quoted_val, depth + 1)) |qt| {
+            const qt_ptr = try allocator.create(Tweet);
+            qt_ptr.* = qt;
+            quoted_tweet = qt_ptr;
+        }
+    }
+
+    // Extract author
+    const author = extractAuthor(actual_user, actual_user_legacy);
+
+    // Build retweeted_by
+    var retweeted_by: ?[]const u8 = null;
+    if (is_retweet) {
+        const core_screen = asStr(deepGet(user_core, &.{key("screen_name")}), "");
+        const legacy_screen = asStr(deepGet(user_legacy, &.{key("screen_name")}), "unknown");
+        retweeted_by = if (core_screen.len > 0) core_screen else legacy_screen;
+    }
+
+    return Tweet{
+        .id = asStr(deepGet(actual_data, &.{key("rest_id")}), ""),
+        .text = asStr(deepGet(actual_legacy, &.{key("full_text")}), ""),
+        .author = author,
+        .metrics = .{
+            .likes = parseInt(deepGet(actual_legacy, &.{key("favorite_count")}), 0),
+            .retweets = parseInt(deepGet(actual_legacy, &.{key("retweet_count")}), 0),
+            .replies = parseInt(deepGet(actual_legacy, &.{key("reply_count")}), 0),
+            .quotes = parseInt(deepGet(actual_legacy, &.{key("quote_count")}), 0),
+            .views = parseInt(deepGet(actual_data, &.{ key("views"), key("count") }), 0),
+            .bookmarks = parseInt(deepGet(actual_legacy, &.{key("bookmark_count")}), 0),
+        },
+        .created_at = asStr(deepGet(actual_legacy, &.{key("created_at")}), ""),
+        .media = media,
+        .urls = urls,
+        .is_retweet = is_retweet,
+        .retweeted_by = retweeted_by,
+        .quoted_tweet = quoted_tweet,
+        .lang = asStr(deepGet(actual_legacy, &.{key("lang")}), ""),
+    };
+}
+
+/// Parse a user result object into a UserProfile.
+/// Equivalent to Python `_parse_user_result(user_data)`.
+pub fn parseUserResult(user_data: json.Value) ?UserProfile {
+    const typename = asStr(deepGet(user_data, &.{key("__typename")}), "");
+    if (std.mem.eql(u8, typename, "UserUnavailable")) return null;
+
+    const legacy = deepGet(user_data, &.{key("legacy")});
+    if (legacy != .object) return null;
+
+    const blue_verified = asBool(deepGet(user_data, &.{key("is_blue_verified")}), false);
+    const legacy_verified = asBool(deepGet(legacy, &.{key("verified")}), false);
+
+    // Extract expanded URL from entities.url.urls[0].expanded_url
+    const expanded_url = asStr(
+        deepGet(legacy, &.{ key("entities"), key("url"), key("urls"), idx(0), key("expanded_url") }),
+        "",
+    );
+
+    return UserProfile{
+        .id = asStr(deepGet(user_data, &.{key("rest_id")}), ""),
+        .name = asStr(deepGet(legacy, &.{key("name")}), ""),
+        .screen_name = asStr(deepGet(legacy, &.{key("screen_name")}), ""),
+        .bio = asStr(deepGet(legacy, &.{key("description")}), ""),
+        .location = asStr(deepGet(legacy, &.{key("location")}), ""),
+        .url = expanded_url,
+        .followers_count = asU64(deepGet(legacy, &.{key("followers_count")}), 0),
+        .following_count = asU64(deepGet(legacy, &.{key("friends_count")}), 0),
+        .tweets_count = asU64(deepGet(legacy, &.{key("statuses_count")}), 0),
+        .likes_count = asU64(deepGet(legacy, &.{key("favourites_count")}), 0),
+        .verified = blue_verified or legacy_verified,
+        .profile_image_url = asStr(deepGet(legacy, &.{key("profile_image_url_https")}), ""),
+        .created_at = asStr(deepGet(legacy, &.{key("created_at")}), ""),
+    };
+}
+
+// ── Timeline & User List Parsers ──────────────────────────────────────
+
+/// Result of parsing a timeline response: tweets and an optional next cursor.
+pub const TimelineParseResult = struct {
+    tweets: []Tweet,
+    next_cursor: ?[]const u8,
+};
+
+/// Result of parsing a user list response: users and an optional next cursor.
+pub const UserListParseResult = struct {
+    users: []UserProfile,
+    next_cursor: ?[]const u8,
+};
+
+/// Parse timeline instructions into tweets and a pagination cursor.
+/// `instructions` should be the JSON array from the response path.
+/// Equivalent to Python `_parse_timeline_response`.
+pub fn parseTimelineEntries(allocator: Allocator, instructions: json.Value) !TimelineParseResult {
+    var tweets: std.ArrayListUnmanaged(Tweet) = .{};
+    errdefer tweets.deinit(allocator);
+    var next_cursor: ?[]const u8 = null;
+
+    const inst_arr = switch (instructions) {
+        .array => |a| a,
+        else => return .{ .tweets = &.{}, .next_cursor = null },
+    };
+
+    for (inst_arr.items) |instruction| {
+        // entries can be in "entries" or "moduleItems"
+        const entries_val = blk: {
+            const e = deepGet(instruction, &.{key("entries")});
+            if (e == .array) break :blk e;
+            break :blk deepGet(instruction, &.{key("moduleItems")});
+        };
+
+        const entries = switch (entries_val) {
+            .array => |a| a,
+            else => continue,
+        };
+
+        for (entries.items) |entry| {
+            const content = deepGet(entry, &.{key("content")});
+
+            // Check for cursor
+            if (extractCursor(content)) |cursor| {
+                next_cursor = cursor;
+            }
+
+            // Direct tweet result
+            const item_content = deepGet(content, &.{key("itemContent")});
+            const result_val = deepGet(item_content, &.{ key("tweet_results"), key("result") });
+            if (result_val != .null) {
+                if (try parseTweetResult(allocator, result_val, 0)) |tweet| {
+                    try tweets.append(allocator, tweet);
+                }
+            }
+
+            // Nested items (conversation modules)
+            const nested_items = deepGet(content, &.{key("items")});
+            if (nested_items == .array) {
+                for (nested_items.array.items) |nested_item| {
+                    const nested_result = deepGet(
+                        nested_item,
+                        &.{ key("item"), key("itemContent"), key("tweet_results"), key("result") },
+                    );
+                    if (nested_result != .null) {
+                        if (try parseTweetResult(allocator, nested_result, 0)) |tweet| {
+                            try tweets.append(allocator, tweet);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return .{
+        .tweets = try tweets.toOwnedSlice(allocator),
+        .next_cursor = next_cursor,
+    };
+}
+
+/// Parse user list instructions (followers/following) into UserProfiles and cursor.
+/// Equivalent to Python `_fetch_user_list`'s inner parsing loop.
+pub fn parseUserListEntries(instructions: json.Value) UserListParseResult {
+    var users_buf: [200]UserProfile = undefined;
+    var user_count: usize = 0;
+    var next_cursor: ?[]const u8 = null;
+
+    const inst_arr = switch (instructions) {
+        .array => |a| a,
+        else => return .{ .users = &.{}, .next_cursor = null },
+    };
+
+    for (inst_arr.items) |instruction| {
+        const entries_val = deepGet(instruction, &.{key("entries")});
+        const entries = switch (entries_val) {
+            .array => |a| a,
+            else => continue,
+        };
+
+        for (entries.items) |entry| {
+            const content = deepGet(entry, &.{key("content")});
+            const entry_type = asStr(deepGet(content, &.{key("entryType")}), "");
+
+            if (std.mem.eql(u8, entry_type, "TimelineTimelineItem")) {
+                const item = deepGet(content, &.{key("itemContent")});
+                const user_results = deepGet(item, &.{ key("user_results"), key("result") });
+                if (user_results != .null) {
+                    if (parseUserResult(user_results)) |user| {
+                        if (user_count < users_buf.len) {
+                            users_buf[user_count] = user;
+                            user_count += 1;
+                        }
+                    }
+                }
+            } else if (std.mem.eql(u8, entry_type, "TimelineTimelineCursor")) {
+                const cursor_type = asStr(deepGet(content, &.{key("cursorType")}), "");
+                if (std.mem.eql(u8, cursor_type, "Bottom")) {
+                    next_cursor = asStr(deepGet(content, &.{key("value")}), "");
+                    if (next_cursor != null and next_cursor.?.len == 0) next_cursor = null;
+                }
+            }
+        }
+    }
+
+    return .{
+        .users = users_buf[0..user_count],
+        .next_cursor = next_cursor,
+    };
+}
+
+// ── Header Building ───────────────────────────────────────────────────
+
+/// Build authenticated headers for Twitter API requests.
+/// Caller owns the returned memory (all strings allocated with the given allocator).
+pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: enum { GET, POST }) ![]const [2][]const u8 {
+    const cookie_header = try cookies.cookieHeader(allocator);
+
+    var headers: std.ArrayListUnmanaged([2][]const u8) = .{};
+    errdefer headers.deinit(allocator);
+
+    try headers.append(allocator, .{ "Authorization", "Bearer " ++ constants.bearer_token });
+    try headers.append(allocator, .{ "Cookie", cookie_header });
+    try headers.append(allocator, .{ "X-Csrf-Token", cookies.ct0 });
+    try headers.append(allocator, .{ "X-Twitter-Active-User", "yes" });
+    try headers.append(allocator, .{ "X-Twitter-Auth-Type", "OAuth2Session" });
+    try headers.append(allocator, .{ "X-Twitter-Client-Language", "en" });
+    try headers.append(allocator, .{ "User-Agent", constants.user_agent });
+    try headers.append(allocator, .{ "Origin", "https://x.com" });
+    try headers.append(allocator, .{ "Referer", "https://x.com" });
+    try headers.append(allocator, .{ "Accept", "*/*" });
+    try headers.append(allocator, .{ "Accept-Language", "en-US,en;q=0.9" });
+    try headers.append(allocator, .{ "sec-ch-ua", constants.sec_ch_ua });
+    try headers.append(allocator, .{ "sec-ch-ua-mobile", constants.sec_ch_ua_mobile });
+    try headers.append(allocator, .{ "sec-ch-ua-platform", constants.sec_ch_ua_platform });
+    try headers.append(allocator, .{ "Sec-Fetch-Dest", "empty" });
+    try headers.append(allocator, .{ "Sec-Fetch-Mode", "cors" });
+    try headers.append(allocator, .{ "Sec-Fetch-Site", "same-origin" });
+
+    if (method == .POST) {
+        try headers.append(allocator, .{ "Content-Type", "application/json" });
+    }
+
+    return headers.toOwnedSlice(allocator);
+}
+
+// ── TwitterClient ─────────────────────────────────────────────────────
+
+pub const TwitterAPIError = error{
+    HttpError,
+    RateLimited,
+    InvalidJson,
+    ApiError,
+    NotFound,
+    Unauthorized,
+    NetworkError,
+};
+
+/// Twitter GraphQL API client using cookie authentication.
+pub const TwitterClient = struct {
+    cookies: auth_mod.Cookies,
+    allocator: Allocator,
+    request_delay_ms: u64,
+    max_retries: u32,
+    retry_base_delay_ms: u64,
+    max_count: u32,
+
+    const absolute_max_count: u32 = 500;
+
+    /// Initialize a TwitterClient from cookies and optional rate limit config.
+    pub fn init(allocator: Allocator, cookies: auth_mod.Cookies, rate_limit: ?@import("config.zig").RateLimitConfig) TwitterClient {
+        const rl = rate_limit orelse @import("config.zig").RateLimitConfig{};
+        return .{
+            .cookies = cookies,
+            .allocator = allocator,
+            .request_delay_ms = @intFromFloat(rl.request_delay * 1000.0),
+            .max_retries = rl.max_retries,
+            .retry_base_delay_ms = @intFromFloat(rl.retry_base_delay * 1000.0),
+            .max_count = @min(rl.max_count, absolute_max_count),
+        };
+    }
+
+    /// Build the full set of HTTP headers for a request.
+    /// Caller owns returned memory.
+    pub fn getHeaders(self: *const TwitterClient, method: enum { GET, POST }) ![]const [2][]const u8 {
+        return buildHeaders(self.allocator, self.cookies, method);
+    }
+
+    /// Build a complete GraphQL GET URL for the given operation and variables.
+    /// Caller owns returned memory.
+    pub fn buildGetUrl(
+        self: *const TwitterClient,
+        operation: constants.Operation,
+        variables: json.Value,
+        field_toggles: ?json.Value,
+    ) ![]const u8 {
+        const vars_json = try jsonToCompact(self.allocator, variables);
+        defer self.allocator.free(vars_json);
+        const feats_json = try featuresToJson(self.allocator, constants.default_features);
+        defer self.allocator.free(feats_json);
+
+        var ft_json: ?[]const u8 = null;
+        defer if (ft_json) |f| self.allocator.free(f);
+        if (field_toggles) |ft| {
+            ft_json = try jsonToCompact(self.allocator, ft);
+        }
+
+        return buildGraphqlUrl(self.allocator, operation, vars_json, feats_json, ft_json);
+    }
+
+    /// Build the JSON body for a GraphQL POST request.
+    /// Returns a compact JSON string. Caller owns returned memory.
+    pub fn buildPostBody(
+        self: *const TwitterClient,
+        operation: constants.Operation,
+        variables: json.Value,
+        include_features: bool,
+    ) ![]const u8 {
+        var body = json.ObjectMap.init(self.allocator);
+        try body.put("variables", variables);
+        try body.put("queryId", .{ .string = operation.fallbackQueryId() });
+
+        if (include_features) {
+            // Build features as a json.Value object
+            var features_obj = json.ObjectMap.init(self.allocator);
+            for (constants.default_features) |f| {
+                try features_obj.put(f.key, .{ .bool = f.value });
+            }
+            try body.put("features", .{ .object = features_obj });
+        }
+
+        return jsonToCompact(self.allocator, .{ .object = body });
+    }
+
+    /// Cap and validate the requested count.
+    pub fn capCount(self: *const TwitterClient, requested: u32) u32 {
+        if (requested == 0) return 0;
+        return @min(requested, self.max_count);
+    }
+};
+
+// ── Tests ──────────────────────────────────────────────────────────────
+
+fn makeTestObject(alloc: Allocator) !json.Value {
+    // Build: {"data": {"home": {"timeline": {"instructions": [{"type": "add"}]}}}, "count": 42}
+    var add_obj = json.ObjectMap.init(alloc);
+    try add_obj.put("type", .{ .string = "add" });
+
+    var instructions = json.Array.init(alloc);
+    try instructions.append(.{ .object = add_obj });
+
+    var timeline = json.ObjectMap.init(alloc);
+    try timeline.put("instructions", .{ .array = instructions });
+
+    var home = json.ObjectMap.init(alloc);
+    try home.put("timeline", .{ .object = timeline });
+
+    var data = json.ObjectMap.init(alloc);
+    try data.put("home", .{ .object = home });
+
+    var root = json.ObjectMap.init(alloc);
+    try root.put("data", .{ .object = data });
+    try root.put("count", .{ .integer = 42 });
+    try root.put("name", .{ .string = "test" });
+    try root.put("active", .{ .bool = true });
+    try root.put("rate", .{ .float = 3.14 });
+
+    return .{ .object = root };
+}
+
+test "deepGet navigates nested objects" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("data"), key("home"), key("timeline") });
+    // Should be an object with "instructions" key
+    switch (result) {
+        .object => |obj| try testing.expect(obj.get("instructions") != null),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "deepGet navigates into arrays" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("data"), key("home"), key("timeline"), key("instructions"), idx(0), key("type") });
+    try testing.expectEqualStrings("add", asStr(result, ""));
+}
+
+test "deepGet returns null for missing keys" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("data"), key("nonexistent") });
+    try testing.expect(result == .null);
+}
+
+test "deepGet returns null for out-of-bounds array index" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("data"), key("home"), key("timeline"), key("instructions"), idx(99) });
+    try testing.expect(result == .null);
+}
+
+test "deepGet returns null when indexing non-array" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("data"), idx(0) });
+    try testing.expect(result == .null);
+}
+
+test "deepGet returns null when keying non-object" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const result = deepGet(root, &.{ key("name"), key("sub") });
+    try testing.expect(result == .null);
+}
+
+test "asStr returns string value" {
+    try testing.expectEqualStrings("hello", asStr(.{ .string = "hello" }, ""));
+}
+
+test "asStr returns fallback for non-string" {
+    try testing.expectEqualStrings("default", asStr(.{ .integer = 42 }, "default"));
+    try testing.expectEqualStrings("default", asStr(.null, "default"));
+}
+
+test "asBool returns bool value" {
+    try testing.expect(asBool(.{ .bool = true }, false));
+    try testing.expect(!asBool(.{ .bool = false }, true));
+}
+
+test "asBool returns fallback for non-bool" {
+    try testing.expect(!asBool(.{ .string = "true" }, false));
+    try testing.expect(asBool(.null, true));
+}
+
+test "asInt returns integer value" {
+    try testing.expectEqual(@as(i64, 42), asInt(.{ .integer = 42 }, 0));
+}
+
+test "asInt converts float to int" {
+    try testing.expectEqual(@as(i64, 3), asInt(.{ .float = 3.7 }, 0));
+}
+
+test "asInt returns fallback for non-numeric" {
+    try testing.expectEqual(@as(i64, -1), asInt(.{ .string = "42" }, -1));
+    try testing.expectEqual(@as(i64, 0), asInt(.null, 0));
+}
+
+test "asU64 returns unsigned integer" {
+    try testing.expectEqual(@as(u64, 100), asU64(.{ .integer = 100 }, 0));
+}
+
+test "asU64 returns fallback for negative" {
+    try testing.expectEqual(@as(u64, 0), asU64(.{ .integer = -5 }, 0));
+}
+
+test "asFloat returns float value" {
+    try testing.expectEqual(@as(f64, 3.14), asFloat(.{ .float = 3.14 }, 0.0));
+}
+
+test "asFloat converts integer to float" {
+    try testing.expectEqual(@as(f64, 42.0), asFloat(.{ .integer = 42 }, 0.0));
+}
+
+test "asFloat returns fallback for non-numeric" {
+    try testing.expectEqual(@as(f64, 1.0), asFloat(.{ .string = "3.14" }, 1.0));
+}
+
+test "parseInt with integer value" {
+    try testing.expectEqual(@as(u64, 42), parseInt(.{ .integer = 42 }, 0));
+}
+
+test "parseInt with float value" {
+    try testing.expectEqual(@as(u64, 3), parseInt(.{ .float = 3.7 }, 0));
+}
+
+test "parseInt with string integer" {
+    try testing.expectEqual(@as(u64, 12345), parseInt(.{ .string = "12345" }, 0));
+}
+
+test "parseInt with string containing commas" {
+    try testing.expectEqual(@as(u64, 1234567), parseInt(.{ .string = "1,234,567" }, 0));
+}
+
+test "parseInt with float string" {
+    try testing.expectEqual(@as(u64, 99), parseInt(.{ .string = "99.7" }, 0));
+}
+
+test "parseInt with empty string returns default" {
+    try testing.expectEqual(@as(u64, 0), parseInt(.{ .string = "" }, 0));
+}
+
+test "parseInt with null returns default" {
+    try testing.expectEqual(@as(u64, 5), parseInt(.null, 5));
+}
+
+test "parseInt with negative integer returns default" {
+    try testing.expectEqual(@as(u64, 0), parseInt(.{ .integer = -10 }, 0));
+}
+
+test "parseInt with invalid string returns default" {
+    try testing.expectEqual(@as(u64, 0), parseInt(.{ .string = "not_a_number" }, 0));
+}
+
+test "deepGet combined with asStr" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const name = asStr(deepGet(root, &.{key("name")}), "unknown");
+    try testing.expectEqualStrings("test", name);
+}
+
+test "deepGet combined with asInt" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const root = try makeTestObject(alloc);
+    const count = asInt(deepGet(root, &.{key("count")}), 0);
+    try testing.expectEqual(@as(i64, 42), count);
+}
+
+// ── URL Construction Tests ────────────────────────────────────────────
+
+test "percentEncode leaves unreserved chars unchanged" {
+    const result = try percentEncode(testing.allocator, "hello-world_123.~");
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("hello-world_123.~", result);
+}
+
+test "percentEncode encodes special characters" {
+    const result = try percentEncode(testing.allocator, "{\"key\":true}");
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("%7B%22key%22%3Atrue%7D", result);
+}
+
+test "percentEncode encodes spaces and colons" {
+    const result = try percentEncode(testing.allocator, "a b:c");
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("a%20b%3Ac", result);
+}
+
+test "percentEncode with empty string" {
+    const result = try percentEncode(testing.allocator, "");
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("", result);
+}
+
+test "featuresToJson produces compact JSON" {
+    const features = [_]constants.FeatureFlag{
+        .{ .key = "feature_a", .value = true },
+        .{ .key = "feature_b", .value = false },
+    };
+    const result = try featuresToJson(testing.allocator, &features);
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("{\"feature_a\":true,\"feature_b\":false}", result);
+}
+
+test "featuresToJson with empty features" {
+    const features = [_]constants.FeatureFlag{};
+    const result = try featuresToJson(testing.allocator, &features);
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("{}", result);
+}
+
+test "featuresToJson with default features produces non-empty JSON" {
+    const result = try featuresToJson(testing.allocator, constants.default_features);
+    defer testing.allocator.free(result);
+    // Should start with { and end with }
+    try testing.expect(result.len > 2);
+    try testing.expect(result[0] == '{');
+    try testing.expect(result[result.len - 1] == '}');
+    // Should contain a known feature
+    try testing.expect(std.mem.indexOf(u8, result, "rweb_video_screen_enabled") != null);
+}
+
+test "jsonToCompact produces compact output" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var obj = json.ObjectMap.init(alloc);
+    try obj.put("count", .{ .integer = 20 });
+    try obj.put("active", .{ .bool = true });
+
+    const result = try jsonToCompact(alloc, .{ .object = obj });
+    // Should be compact (no spaces around colons/commas)
+    try testing.expect(std.mem.indexOf(u8, result, "\"count\"") != null);
+    try testing.expect(std.mem.indexOf(u8, result, "20") != null);
+}
+
+test "buildGraphqlUrl produces correct URL structure" {
+    const vars = "{\"count\":20}";
+    const feats = "{\"feature\":true}";
+    const result = try buildGraphqlUrl(
+        testing.allocator,
+        .home_timeline,
+        vars,
+        feats,
+        null,
+    );
+    defer testing.allocator.free(result);
+
+    // Should start with the GraphQL base URL
+    try testing.expect(std.mem.startsWith(u8, result, constants.graphql_base_url));
+    // Should contain the query ID and operation name
+    try testing.expect(std.mem.indexOf(u8, result, constants.Operation.home_timeline.fallbackQueryId()) != null);
+    try testing.expect(std.mem.indexOf(u8, result, "HomeTimeline") != null);
+    // Should contain variables= and features=
+    try testing.expect(std.mem.indexOf(u8, result, "?variables=") != null);
+    try testing.expect(std.mem.indexOf(u8, result, "&features=") != null);
+    // Should NOT contain fieldToggles
+    try testing.expect(std.mem.indexOf(u8, result, "fieldToggles") == null);
+}
+
+test "buildGraphqlUrl includes fieldToggles when provided" {
+    const vars = "{\"count\":20}";
+    const feats = "{\"feature\":true}";
+    const toggles = "{\"withArticle\":true}";
+    const result = try buildGraphqlUrl(
+        testing.allocator,
+        .tweet_detail,
+        vars,
+        feats,
+        toggles,
+    );
+    defer testing.allocator.free(result);
+
+    // Should contain fieldToggles
+    try testing.expect(std.mem.indexOf(u8, result, "&fieldToggles=") != null);
+}
+
+// ── Response Parser Tests ─────────────────────────────────────────────
+
+test "extractCursor returns cursor for Bottom type" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var content = json.ObjectMap.init(alloc);
+    try content.put("cursorType", .{ .string = "Bottom" });
+    try content.put("value", .{ .string = "scroll_cursor_abc123" });
+
+    const cursor = extractCursor(.{ .object = content });
+    try testing.expect(cursor != null);
+    try testing.expectEqualStrings("scroll_cursor_abc123", cursor.?);
+}
+
+test "extractCursor returns null for Top cursor type" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var content = json.ObjectMap.init(alloc);
+    try content.put("cursorType", .{ .string = "Top" });
+    try content.put("value", .{ .string = "some_value" });
+
+    const cursor = extractCursor(.{ .object = content });
+    try testing.expect(cursor == null);
+}
+
+test "extractCursor returns null for missing cursorType" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var content = json.ObjectMap.init(alloc);
+    try content.put("value", .{ .string = "some_value" });
+
+    const cursor = extractCursor(.{ .object = content });
+    try testing.expect(cursor == null);
+}
+
+test "extractCursor returns null for null input" {
+    const cursor = extractCursor(.null);
+    try testing.expect(cursor == null);
+}
+
+test "extractAuthor from legacy data" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("rest_id", .{ .string = "12345" });
+    try user_data.put("is_blue_verified", .{ .bool = true });
+
+    var user_legacy = json.ObjectMap.init(alloc);
+    try user_legacy.put("name", .{ .string = "John Doe" });
+    try user_legacy.put("screen_name", .{ .string = "johndoe" });
+    try user_legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/john.jpg" });
+
+    const author = extractAuthor(.{ .object = user_data }, .{ .object = user_legacy });
+    try testing.expectEqualStrings("12345", author.id);
+    try testing.expectEqualStrings("John Doe", author.name);
+    try testing.expectEqualStrings("johndoe", author.screen_name);
+    try testing.expectEqualStrings("https://pbs.twimg.com/john.jpg", author.profile_image_url);
+    try testing.expect(author.verified);
+}
+
+test "extractAuthor prefers core over legacy" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var core = json.ObjectMap.init(alloc);
+    try core.put("name", .{ .string = "CoreName" });
+    try core.put("screen_name", .{ .string = "core_handle" });
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("rest_id", .{ .string = "999" });
+    try user_data.put("core", .{ .object = core });
+
+    var user_legacy = json.ObjectMap.init(alloc);
+    try user_legacy.put("name", .{ .string = "LegacyName" });
+    try user_legacy.put("screen_name", .{ .string = "legacy_handle" });
+
+    const author = extractAuthor(.{ .object = user_data }, .{ .object = user_legacy });
+    try testing.expectEqualStrings("CoreName", author.name);
+    try testing.expectEqualStrings("core_handle", author.screen_name);
+}
+
+test "extractAuthor falls back to defaults" {
+    const author = extractAuthor(.null, .null);
+    try testing.expectEqualStrings("Unknown", author.name);
+    try testing.expectEqualStrings("unknown", author.screen_name);
+    try testing.expectEqualStrings("", author.id);
+    try testing.expect(!author.verified);
+}
+
+test "extractMedia with photo" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Build: {"extended_entities": {"media": [{"type": "photo", "media_url_https": "https://pic.jpg", "original_info": {"width": 800, "height": 600}}]}}
+    var original_info = json.ObjectMap.init(alloc);
+    try original_info.put("width", .{ .integer = 800 });
+    try original_info.put("height", .{ .integer = 600 });
+
+    var media_item = json.ObjectMap.init(alloc);
+    try media_item.put("type", .{ .string = "photo" });
+    try media_item.put("media_url_https", .{ .string = "https://pic.jpg" });
+    try media_item.put("original_info", .{ .object = original_info });
+
+    var media_arr = json.Array.init(alloc);
+    try media_arr.append(.{ .object = media_item });
+
+    var ext_entities = json.ObjectMap.init(alloc);
+    try ext_entities.put("media", .{ .array = media_arr });
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("extended_entities", .{ .object = ext_entities });
+
+    const media = try extractMedia(alloc, .{ .object = legacy });
+    try testing.expectEqual(@as(usize, 1), media.len);
+    try testing.expectEqual(MediaType.photo, media[0].type);
+    try testing.expectEqualStrings("https://pic.jpg", media[0].url);
+    try testing.expectEqual(@as(u32, 800), media[0].width.?);
+    try testing.expectEqual(@as(u32, 600), media[0].height.?);
+}
+
+test "extractMedia with video selects best bitrate" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Build video with two MP4 variants of different bitrates
+    var variant_low = json.ObjectMap.init(alloc);
+    try variant_low.put("content_type", .{ .string = "video/mp4" });
+    try variant_low.put("bitrate", .{ .integer = 256000 });
+    try variant_low.put("url", .{ .string = "https://video-low.mp4" });
+
+    var variant_high = json.ObjectMap.init(alloc);
+    try variant_high.put("content_type", .{ .string = "video/mp4" });
+    try variant_high.put("bitrate", .{ .integer = 2176000 });
+    try variant_high.put("url", .{ .string = "https://video-high.mp4" });
+
+    var variant_m3u8 = json.ObjectMap.init(alloc);
+    try variant_m3u8.put("content_type", .{ .string = "application/x-mpegURL" });
+    try variant_m3u8.put("url", .{ .string = "https://video.m3u8" });
+
+    var variants = json.Array.init(alloc);
+    try variants.append(.{ .object = variant_low });
+    try variants.append(.{ .object = variant_m3u8 });
+    try variants.append(.{ .object = variant_high });
+
+    var video_info = json.ObjectMap.init(alloc);
+    try video_info.put("variants", .{ .array = variants });
+
+    var media_item = json.ObjectMap.init(alloc);
+    try media_item.put("type", .{ .string = "video" });
+    try media_item.put("video_info", .{ .object = video_info });
+    try media_item.put("media_url_https", .{ .string = "https://fallback.jpg" });
+
+    var media_arr = json.Array.init(alloc);
+    try media_arr.append(.{ .object = media_item });
+
+    var ext_entities = json.ObjectMap.init(alloc);
+    try ext_entities.put("media", .{ .array = media_arr });
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("extended_entities", .{ .object = ext_entities });
+
+    const media = try extractMedia(alloc, .{ .object = legacy });
+    try testing.expectEqual(@as(usize, 1), media.len);
+    try testing.expectEqual(MediaType.video, media[0].type);
+    try testing.expectEqualStrings("https://video-high.mp4", media[0].url);
+}
+
+test "extractMedia returns empty for missing extended_entities" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("full_text", .{ .string = "no media" });
+
+    const media = try extractMedia(alloc, .{ .object = legacy });
+    try testing.expectEqual(@as(usize, 0), media.len);
+}
+
+test "extractMedia returns empty for null input" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const media = try extractMedia(alloc, .null);
+    try testing.expectEqual(@as(usize, 0), media.len);
+}
+
+test "extractUrls extracts expanded URLs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var url1 = json.ObjectMap.init(alloc);
+    try url1.put("expanded_url", .{ .string = "https://example.com/article" });
+    try url1.put("url", .{ .string = "https://t.co/abc" });
+
+    var url2 = json.ObjectMap.init(alloc);
+    try url2.put("expanded_url", .{ .string = "https://github.com/repo" });
+
+    var urls_arr = json.Array.init(alloc);
+    try urls_arr.append(.{ .object = url1 });
+    try urls_arr.append(.{ .object = url2 });
+
+    var entities = json.ObjectMap.init(alloc);
+    try entities.put("urls", .{ .array = urls_arr });
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("entities", .{ .object = entities });
+
+    const urls = try extractUrls(alloc, .{ .object = legacy });
+    try testing.expectEqual(@as(usize, 2), urls.len);
+    try testing.expectEqualStrings("https://example.com/article", urls[0]);
+    try testing.expectEqualStrings("https://github.com/repo", urls[1]);
+}
+
+test "extractUrls returns empty for no URLs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const urls = try extractUrls(alloc, .null);
+    try testing.expectEqual(@as(usize, 0), urls.len);
+}
+
+// ── Tweet/User Result Parser Tests ────────────────────────────────────
+
+/// Helper to build a minimal tweet result JSON for testing.
+fn buildMinimalTweetResult(alloc: Allocator) !json.Value {
+    // Build legacy
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("full_text", .{ .string = "Hello from Zig!" });
+    try legacy.put("favorite_count", .{ .integer = 42 });
+    try legacy.put("retweet_count", .{ .integer = 10 });
+    try legacy.put("reply_count", .{ .integer = 5 });
+    try legacy.put("quote_count", .{ .integer = 2 });
+    try legacy.put("bookmark_count", .{ .integer = 1 });
+    try legacy.put("created_at", .{ .string = "Mon Jan 01 00:00:00 +0000 2024" });
+    try legacy.put("lang", .{ .string = "en" });
+
+    // Build user
+    var user_legacy = json.ObjectMap.init(alloc);
+    try user_legacy.put("name", .{ .string = "Test User" });
+    try user_legacy.put("screen_name", .{ .string = "testuser" });
+    try user_legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/test.jpg" });
+
+    var user_result = json.ObjectMap.init(alloc);
+    try user_result.put("rest_id", .{ .string = "111" });
+    try user_result.put("legacy", .{ .object = user_legacy });
+
+    var user_results = json.ObjectMap.init(alloc);
+    try user_results.put("result", .{ .object = user_result });
+
+    var core = json.ObjectMap.init(alloc);
+    try core.put("user_results", .{ .object = user_results });
+
+    // Build views
+    var views = json.ObjectMap.init(alloc);
+    try views.put("count", .{ .string = "1000" });
+
+    // Build root result
+    var result = json.ObjectMap.init(alloc);
+    try result.put("rest_id", .{ .string = "tweet123" });
+    try result.put("legacy", .{ .object = legacy });
+    try result.put("core", .{ .object = core });
+    try result.put("views", .{ .object = views });
+
+    return .{ .object = result };
+}
+
+test "parseTweetResult parses basic tweet" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try buildMinimalTweetResult(alloc);
+    const tweet = try parseTweetResult(alloc, result, 0);
+    try testing.expect(tweet != null);
+
+    const t = tweet.?;
+    try testing.expectEqualStrings("tweet123", t.id);
+    try testing.expectEqualStrings("Hello from Zig!", t.text);
+    try testing.expectEqualStrings("testuser", t.author.screen_name);
+    try testing.expectEqualStrings("Test User", t.author.name);
+    try testing.expectEqual(@as(u64, 42), t.metrics.likes);
+    try testing.expectEqual(@as(u64, 10), t.metrics.retweets);
+    try testing.expectEqual(@as(u64, 5), t.metrics.replies);
+    try testing.expectEqual(@as(u64, 2), t.metrics.quotes);
+    try testing.expectEqual(@as(u64, 1000), t.metrics.views);
+    try testing.expectEqual(@as(u64, 1), t.metrics.bookmarks);
+    try testing.expectEqualStrings("en", t.lang);
+    try testing.expect(!t.is_retweet);
+    try testing.expect(t.retweeted_by == null);
+    try testing.expect(t.quoted_tweet == null);
+}
+
+test "parseTweetResult handles TweetWithVisibilityResults wrapper" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const inner = try buildMinimalTweetResult(alloc);
+
+    // Wrap in TweetWithVisibilityResults
+    var wrapper = json.ObjectMap.init(alloc);
+    try wrapper.put("__typename", .{ .string = "TweetWithVisibilityResults" });
+    try wrapper.put("tweet", inner);
+
+    const tweet = try parseTweetResult(alloc, .{ .object = wrapper }, 0);
+    try testing.expect(tweet != null);
+    try testing.expectEqualStrings("tweet123", tweet.?.id);
+}
+
+test "parseTweetResult returns null for TweetTombstone" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var tombstone = json.ObjectMap.init(alloc);
+    try tombstone.put("__typename", .{ .string = "TweetTombstone" });
+
+    const tweet = try parseTweetResult(alloc, .{ .object = tombstone }, 0);
+    try testing.expect(tweet == null);
+}
+
+test "parseTweetResult returns null for missing legacy/core" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var result = json.ObjectMap.init(alloc);
+    try result.put("rest_id", .{ .string = "123" });
+    // No legacy or core
+
+    const tweet = try parseTweetResult(alloc, .{ .object = result }, 0);
+    try testing.expect(tweet == null);
+}
+
+test "parseTweetResult returns null at depth > 2" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try buildMinimalTweetResult(alloc);
+    const tweet = try parseTweetResult(alloc, result, 3);
+    try testing.expect(tweet == null);
+}
+
+test "parseTweetResult handles retweet" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Build the original tweet (the one being retweeted)
+    var orig_legacy = json.ObjectMap.init(alloc);
+    try orig_legacy.put("full_text", .{ .string = "Original tweet text" });
+    try orig_legacy.put("favorite_count", .{ .integer = 100 });
+    try orig_legacy.put("retweet_count", .{ .integer = 50 });
+    try orig_legacy.put("reply_count", .{ .integer = 0 });
+    try orig_legacy.put("quote_count", .{ .integer = 0 });
+    try orig_legacy.put("bookmark_count", .{ .integer = 0 });
+    try orig_legacy.put("created_at", .{ .string = "2024-01-01" });
+    try orig_legacy.put("lang", .{ .string = "en" });
+
+    var orig_user_legacy = json.ObjectMap.init(alloc);
+    try orig_user_legacy.put("name", .{ .string = "Original Author" });
+    try orig_user_legacy.put("screen_name", .{ .string = "original" });
+
+    var orig_user_result = json.ObjectMap.init(alloc);
+    try orig_user_result.put("rest_id", .{ .string = "222" });
+    try orig_user_result.put("legacy", .{ .object = orig_user_legacy });
+
+    var orig_user_results = json.ObjectMap.init(alloc);
+    try orig_user_results.put("result", .{ .object = orig_user_result });
+
+    var orig_core = json.ObjectMap.init(alloc);
+    try orig_core.put("user_results", .{ .object = orig_user_results });
+
+    var orig_tweet = json.ObjectMap.init(alloc);
+    try orig_tweet.put("rest_id", .{ .string = "orig_tweet_456" });
+    try orig_tweet.put("legacy", .{ .object = orig_legacy });
+    try orig_tweet.put("core", .{ .object = orig_core });
+
+    // Build the retweeted_status_result in the outer legacy
+    var rt_status_result = json.ObjectMap.init(alloc);
+    try rt_status_result.put("result", .{ .object = orig_tweet });
+
+    // Build the retweeter
+    var rt_user_legacy = json.ObjectMap.init(alloc);
+    try rt_user_legacy.put("name", .{ .string = "Retweeter" });
+    try rt_user_legacy.put("screen_name", .{ .string = "retweeter" });
+
+    var rt_user_result = json.ObjectMap.init(alloc);
+    try rt_user_result.put("rest_id", .{ .string = "333" });
+    try rt_user_result.put("legacy", .{ .object = rt_user_legacy });
+
+    var rt_user_results = json.ObjectMap.init(alloc);
+    try rt_user_results.put("result", .{ .object = rt_user_result });
+
+    var rt_core = json.ObjectMap.init(alloc);
+    try rt_core.put("user_results", .{ .object = rt_user_results });
+
+    // Build outer legacy with retweeted_status_result
+    var outer_legacy = json.ObjectMap.init(alloc);
+    try outer_legacy.put("full_text", .{ .string = "RT @original: Original tweet text" });
+    try outer_legacy.put("retweeted_status_result", .{ .object = rt_status_result });
+    try outer_legacy.put("favorite_count", .{ .integer = 0 });
+    try outer_legacy.put("retweet_count", .{ .integer = 0 });
+    try outer_legacy.put("reply_count", .{ .integer = 0 });
+    try outer_legacy.put("quote_count", .{ .integer = 0 });
+    try outer_legacy.put("bookmark_count", .{ .integer = 0 });
+    try outer_legacy.put("created_at", .{ .string = "2024-01-02" });
+    try outer_legacy.put("lang", .{ .string = "en" });
+
+    // Build outer tweet
+    var outer_tweet = json.ObjectMap.init(alloc);
+    try outer_tweet.put("rest_id", .{ .string = "rt_tweet_789" });
+    try outer_tweet.put("legacy", .{ .object = outer_legacy });
+    try outer_tweet.put("core", .{ .object = rt_core });
+
+    const tweet = try parseTweetResult(alloc, .{ .object = outer_tweet }, 0);
+    try testing.expect(tweet != null);
+
+    const t = tweet.?;
+    // Should unwrap to the original tweet
+    try testing.expectEqualStrings("orig_tweet_456", t.id);
+    try testing.expectEqualStrings("Original tweet text", t.text);
+    try testing.expectEqualStrings("original", t.author.screen_name);
+    try testing.expect(t.is_retweet);
+    try testing.expect(t.retweeted_by != null);
+    try testing.expectEqualStrings("retweeter", t.retweeted_by.?);
+    try testing.expectEqual(@as(u64, 100), t.metrics.likes);
+}
+
+test "parseUserResult parses basic user" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("name", .{ .string = "Jane Doe" });
+    try legacy.put("screen_name", .{ .string = "janedoe" });
+    try legacy.put("description", .{ .string = "Software engineer" });
+    try legacy.put("location", .{ .string = "San Francisco" });
+    try legacy.put("followers_count", .{ .integer = 5000 });
+    try legacy.put("friends_count", .{ .integer = 200 });
+    try legacy.put("statuses_count", .{ .integer = 1000 });
+    try legacy.put("favourites_count", .{ .integer = 3000 });
+    try legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/jane.jpg" });
+    try legacy.put("created_at", .{ .string = "2015-01-01" });
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("rest_id", .{ .string = "user100" });
+    try user_data.put("is_blue_verified", .{ .bool = true });
+    try user_data.put("legacy", .{ .object = legacy });
+
+    const user = parseUserResult(.{ .object = user_data });
+    try testing.expect(user != null);
+
+    const u = user.?;
+    try testing.expectEqualStrings("user100", u.id);
+    try testing.expectEqualStrings("Jane Doe", u.name);
+    try testing.expectEqualStrings("janedoe", u.screen_name);
+    try testing.expectEqualStrings("Software engineer", u.bio);
+    try testing.expectEqualStrings("San Francisco", u.location);
+    try testing.expectEqual(@as(u64, 5000), u.followers_count);
+    try testing.expectEqual(@as(u64, 200), u.following_count);
+    try testing.expectEqual(@as(u64, 1000), u.tweets_count);
+    try testing.expectEqual(@as(u64, 3000), u.likes_count);
+    try testing.expect(u.verified);
+    try testing.expectEqualStrings("https://pbs.twimg.com/jane.jpg", u.profile_image_url);
+}
+
+test "parseUserResult returns null for UserUnavailable" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("__typename", .{ .string = "UserUnavailable" });
+
+    const user = parseUserResult(.{ .object = user_data });
+    try testing.expect(user == null);
+}
+
+test "parseUserResult returns null for missing legacy" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("rest_id", .{ .string = "123" });
+    // No legacy object
+
+    const user = parseUserResult(.{ .object = user_data });
+    try testing.expect(user == null);
+}
+
+test "parseUserResult extracts expanded URL from entities" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Build entities.url.urls[0].expanded_url
+    var url_obj = json.ObjectMap.init(alloc);
+    try url_obj.put("expanded_url", .{ .string = "https://jane.dev" });
+
+    var urls_arr = json.Array.init(alloc);
+    try urls_arr.append(.{ .object = url_obj });
+
+    var url_container = json.ObjectMap.init(alloc);
+    try url_container.put("urls", .{ .array = urls_arr });
+
+    var entities = json.ObjectMap.init(alloc);
+    try entities.put("url", .{ .object = url_container });
+
+    var legacy = json.ObjectMap.init(alloc);
+    try legacy.put("name", .{ .string = "Jane" });
+    try legacy.put("screen_name", .{ .string = "jane" });
+    try legacy.put("entities", .{ .object = entities });
+
+    var user_data = json.ObjectMap.init(alloc);
+    try user_data.put("rest_id", .{ .string = "456" });
+    try user_data.put("legacy", .{ .object = legacy });
+
+    const user = parseUserResult(.{ .object = user_data });
+    try testing.expect(user != null);
+    try testing.expectEqualStrings("https://jane.dev", user.?.url);
+}
+
+// ── Timeline Parser Tests ─────────────────────────────────────────────
+
+/// Helper to build a timeline entry wrapping a tweet result.
+fn buildTimelineEntry(alloc: Allocator, tweet_result: json.Value) !json.Value {
+    var tweet_results = json.ObjectMap.init(alloc);
+    try tweet_results.put("result", tweet_result);
+
+    var item_content = json.ObjectMap.init(alloc);
+    try item_content.put("tweet_results", .{ .object = tweet_results });
+
+    var content = json.ObjectMap.init(alloc);
+    try content.put("itemContent", .{ .object = item_content });
+
+    var entry = json.ObjectMap.init(alloc);
+    try entry.put("content", .{ .object = content });
+    return .{ .object = entry };
+}
+
+/// Helper to build a cursor entry.
+fn buildCursorEntry(alloc: Allocator, cursor_type: []const u8, value: []const u8) !json.Value {
+    var content = json.ObjectMap.init(alloc);
+    try content.put("cursorType", .{ .string = cursor_type });
+    try content.put("value", .{ .string = value });
+
+    var entry = json.ObjectMap.init(alloc);
+    try entry.put("content", .{ .object = content });
+    return .{ .object = entry };
+}
+
+test "parseTimelineEntries parses tweets and cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const tweet_result = try buildMinimalTweetResult(alloc);
+    const tweet_entry = try buildTimelineEntry(alloc, tweet_result);
+    const cursor_entry = try buildCursorEntry(alloc, "Bottom", "next_page_cursor");
+
+    var entries = json.Array.init(alloc);
+    try entries.append(tweet_entry);
+    try entries.append(cursor_entry);
+
+    var instruction = json.ObjectMap.init(alloc);
+    try instruction.put("entries", .{ .array = entries });
+
+    var instructions = json.Array.init(alloc);
+    try instructions.append(.{ .object = instruction });
+
+    const result = try parseTimelineEntries(alloc, .{ .array = instructions });
+    try testing.expectEqual(@as(usize, 1), result.tweets.len);
+    try testing.expectEqualStrings("tweet123", result.tweets[0].id);
+    try testing.expect(result.next_cursor != null);
+    try testing.expectEqualStrings("next_page_cursor", result.next_cursor.?);
+}
+
+test "parseTimelineEntries returns empty for null instructions" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try parseTimelineEntries(alloc, .null);
+    try testing.expectEqual(@as(usize, 0), result.tweets.len);
+    try testing.expect(result.next_cursor == null);
+}
+
+test "parseTimelineEntries handles nested items (conversation modules)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const tweet_result = try buildMinimalTweetResult(alloc);
+
+    // Build nested item: {item: {itemContent: {tweet_results: {result: ...}}}}
+    var tweet_results = json.ObjectMap.init(alloc);
+    try tweet_results.put("result", tweet_result);
+
+    var item_content = json.ObjectMap.init(alloc);
+    try item_content.put("tweet_results", .{ .object = tweet_results });
+
+    var item = json.ObjectMap.init(alloc);
+    try item.put("itemContent", .{ .object = item_content });
+
+    var nested_item = json.ObjectMap.init(alloc);
+    try nested_item.put("item", .{ .object = item });
+
+    var nested_items = json.Array.init(alloc);
+    try nested_items.append(.{ .object = nested_item });
+
+    // Build content with items array
+    var content = json.ObjectMap.init(alloc);
+    try content.put("items", .{ .array = nested_items });
+
+    var entry = json.ObjectMap.init(alloc);
+    try entry.put("content", .{ .object = content });
+
+    var entries = json.Array.init(alloc);
+    try entries.append(.{ .object = entry });
+
+    var instruction = json.ObjectMap.init(alloc);
+    try instruction.put("entries", .{ .array = entries });
+
+    var instructions = json.Array.init(alloc);
+    try instructions.append(.{ .object = instruction });
+
+    const result = try parseTimelineEntries(alloc, .{ .array = instructions });
+    try testing.expectEqual(@as(usize, 1), result.tweets.len);
+    try testing.expectEqualStrings("tweet123", result.tweets[0].id);
+}
+
+// ── Header & Client Tests ─────────────────────────────────────────────
+
+test "buildHeaders includes required auth headers" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const cookies = auth_mod.Cookies{
+        .auth_token = "test_token",
+        .ct0 = "test_ct0",
+    };
+
+    const headers = try buildHeaders(alloc, cookies, .GET);
+
+    // Check we have a reasonable number of headers
+    try testing.expect(headers.len >= 16);
+
+    // Find and verify key headers
+    var found_auth = false;
+    var found_csrf = false;
+    var found_cookie = false;
+    for (headers) |h| {
+        if (std.mem.eql(u8, h[0], "Authorization")) {
+            try testing.expect(std.mem.startsWith(u8, h[1], "Bearer "));
+            found_auth = true;
+        }
+        if (std.mem.eql(u8, h[0], "X-Csrf-Token")) {
+            try testing.expectEqualStrings("test_ct0", h[1]);
+            found_csrf = true;
+        }
+        if (std.mem.eql(u8, h[0], "Cookie")) {
+            try testing.expect(std.mem.indexOf(u8, h[1], "auth_token=test_token") != null);
+            found_cookie = true;
+        }
+    }
+    try testing.expect(found_auth);
+    try testing.expect(found_csrf);
+    try testing.expect(found_cookie);
+}
+
+test "buildHeaders includes Content-Type for POST" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const cookies = auth_mod.Cookies{
+        .auth_token = "t",
+        .ct0 = "c",
+    };
+
+    const get_headers = try buildHeaders(alloc, cookies, .GET);
+    const post_headers = try buildHeaders(alloc, cookies, .POST);
+
+    // POST should have one more header (Content-Type)
+    try testing.expectEqual(get_headers.len + 1, post_headers.len);
+
+    var found_content_type = false;
+    for (post_headers) |h| {
+        if (std.mem.eql(u8, h[0], "Content-Type")) {
+            try testing.expectEqualStrings("application/json", h[1]);
+            found_content_type = true;
+        }
+    }
+    try testing.expect(found_content_type);
+}
+
+test "TwitterClient.init uses default rate limits" {
+    const cookies = auth_mod.Cookies{
+        .auth_token = "tok",
+        .ct0 = "csrf",
+    };
+    const client = TwitterClient.init(testing.allocator, cookies, null);
+    try testing.expectEqual(@as(u64, 2500), client.request_delay_ms);
+    try testing.expectEqual(@as(u32, 3), client.max_retries);
+    try testing.expectEqual(@as(u64, 5000), client.retry_base_delay_ms);
+    try testing.expectEqual(@as(u32, 200), client.max_count);
+}
+
+test "TwitterClient.init respects custom rate limits" {
+    const cookies = auth_mod.Cookies{
+        .auth_token = "tok",
+        .ct0 = "csrf",
+    };
+    const rl = @import("config.zig").RateLimitConfig{
+        .request_delay = 1.0,
+        .max_retries = 5,
+        .retry_base_delay = 10.0,
+        .max_count = 100,
+    };
+    const client = TwitterClient.init(testing.allocator, cookies, rl);
+    try testing.expectEqual(@as(u64, 1000), client.request_delay_ms);
+    try testing.expectEqual(@as(u32, 5), client.max_retries);
+    try testing.expectEqual(@as(u64, 10000), client.retry_base_delay_ms);
+    try testing.expectEqual(@as(u32, 100), client.max_count);
+}
+
+test "TwitterClient.capCount enforces max" {
+    const cookies = auth_mod.Cookies{
+        .auth_token = "tok",
+        .ct0 = "csrf",
+    };
+    const client = TwitterClient.init(testing.allocator, cookies, null);
+    try testing.expectEqual(@as(u32, 50), client.capCount(50));
+    try testing.expectEqual(@as(u32, 200), client.capCount(999));
+    try testing.expectEqual(@as(u32, 0), client.capCount(0));
+}
+
+test "TwitterClient.buildGetUrl produces valid URL" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const cookies = auth_mod.Cookies{
+        .auth_token = "tok",
+        .ct0 = "csrf",
+    };
+    const client = TwitterClient.init(alloc, cookies, null);
+
+    var variables = json.ObjectMap.init(alloc);
+    try variables.put("count", .{ .integer = 20 });
+
+    const url = try client.buildGetUrl(.home_timeline, .{ .object = variables }, null);
+    try testing.expect(std.mem.startsWith(u8, url, "https://x.com/i/api/graphql/"));
+    try testing.expect(std.mem.indexOf(u8, url, "HomeTimeline") != null);
+    try testing.expect(std.mem.indexOf(u8, url, "variables=") != null);
+    try testing.expect(std.mem.indexOf(u8, url, "features=") != null);
+}
+
+test "TwitterClient.buildPostBody includes queryId and features" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const cookies = auth_mod.Cookies{
+        .auth_token = "tok",
+        .ct0 = "csrf",
+    };
+    const client = TwitterClient.init(alloc, cookies, null);
+
+    var variables = json.ObjectMap.init(alloc);
+    try variables.put("tweet_id", .{ .string = "12345" });
+
+    const body = try client.buildPostBody(.favorite_tweet, .{ .object = variables }, true);
+    // Should contain queryId and variables
+    try testing.expect(std.mem.indexOf(u8, body, "queryId") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "variables") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "features") != null);
+    try testing.expect(std.mem.indexOf(u8, body, "12345") != null);
+}

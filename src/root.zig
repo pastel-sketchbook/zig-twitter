@@ -8,6 +8,7 @@ pub const serialization = @import("serialization.zig");
 pub const auth = @import("auth.zig");
 pub const filter = @import("filter.zig");
 pub const formatter = @import("formatter.zig");
+pub const client = @import("client.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());
