@@ -659,33 +659,34 @@ pub fn parseUserListEntries(allocator: Allocator, instructions: json.Value) !Use
 // ── Header Building ───────────────────────────────────────────────────
 
 /// Build authenticated headers for Twitter API requests.
+/// Returns headers as std.http.Header slices compatible with std.http.Client.
 /// Caller owns the returned memory (all strings allocated with the given allocator).
-pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: enum { GET, POST }) ![]const [2][]const u8 {
+pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: enum { GET, POST }) ![]const std.http.Header {
     const cookie_header = try cookies.cookieHeader(allocator);
 
-    var headers: std.ArrayListUnmanaged([2][]const u8) = .{};
+    var headers: std.ArrayListUnmanaged(std.http.Header) = .{};
     errdefer headers.deinit(allocator);
 
-    try headers.append(allocator, .{ "Authorization", "Bearer " ++ constants.bearer_token });
-    try headers.append(allocator, .{ "Cookie", cookie_header });
-    try headers.append(allocator, .{ "X-Csrf-Token", cookies.ct0 });
-    try headers.append(allocator, .{ "X-Twitter-Active-User", "yes" });
-    try headers.append(allocator, .{ "X-Twitter-Auth-Type", "OAuth2Session" });
-    try headers.append(allocator, .{ "X-Twitter-Client-Language", "en" });
-    try headers.append(allocator, .{ "User-Agent", constants.user_agent });
-    try headers.append(allocator, .{ "Origin", "https://x.com" });
-    try headers.append(allocator, .{ "Referer", "https://x.com" });
-    try headers.append(allocator, .{ "Accept", "*/*" });
-    try headers.append(allocator, .{ "Accept-Language", "en-US,en;q=0.9" });
-    try headers.append(allocator, .{ "sec-ch-ua", constants.sec_ch_ua });
-    try headers.append(allocator, .{ "sec-ch-ua-mobile", constants.sec_ch_ua_mobile });
-    try headers.append(allocator, .{ "sec-ch-ua-platform", constants.sec_ch_ua_platform });
-    try headers.append(allocator, .{ "Sec-Fetch-Dest", "empty" });
-    try headers.append(allocator, .{ "Sec-Fetch-Mode", "cors" });
-    try headers.append(allocator, .{ "Sec-Fetch-Site", "same-origin" });
+    try headers.append(allocator, .{ .name = "Authorization", .value = "Bearer " ++ constants.bearer_token });
+    try headers.append(allocator, .{ .name = "Cookie", .value = cookie_header });
+    try headers.append(allocator, .{ .name = "X-Csrf-Token", .value = cookies.ct0 });
+    try headers.append(allocator, .{ .name = "X-Twitter-Active-User", .value = "yes" });
+    try headers.append(allocator, .{ .name = "X-Twitter-Auth-Type", .value = "OAuth2Session" });
+    try headers.append(allocator, .{ .name = "X-Twitter-Client-Language", .value = "en" });
+    try headers.append(allocator, .{ .name = "User-Agent", .value = constants.user_agent });
+    try headers.append(allocator, .{ .name = "Origin", .value = "https://x.com" });
+    try headers.append(allocator, .{ .name = "Referer", .value = "https://x.com" });
+    try headers.append(allocator, .{ .name = "Accept", .value = "*/*" });
+    try headers.append(allocator, .{ .name = "Accept-Language", .value = "en-US,en;q=0.9" });
+    try headers.append(allocator, .{ .name = "sec-ch-ua", .value = constants.sec_ch_ua });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-mobile", .value = constants.sec_ch_ua_mobile });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-platform", .value = constants.sec_ch_ua_platform });
+    try headers.append(allocator, .{ .name = "Sec-Fetch-Dest", .value = "empty" });
+    try headers.append(allocator, .{ .name = "Sec-Fetch-Mode", .value = "cors" });
+    try headers.append(allocator, .{ .name = "Sec-Fetch-Site", .value = "same-origin" });
 
     if (method == .POST) {
-        try headers.append(allocator, .{ "Content-Type", "application/json" });
+        try headers.append(allocator, .{ .name = "Content-Type", .value = "application/json" });
     }
 
     return headers.toOwnedSlice(allocator);
@@ -729,7 +730,7 @@ pub const TwitterClient = struct {
 
     /// Build the full set of HTTP headers for a request.
     /// Caller owns returned memory.
-    pub fn getHeaders(self: *const TwitterClient, method: enum { GET, POST }) ![]const [2][]const u8 {
+    pub fn getHeaders(self: *const TwitterClient, method: enum { GET, POST }) ![]const std.http.Header {
         return buildHeaders(self.allocator, self.cookies, method);
     }
 
@@ -1769,16 +1770,16 @@ test "buildHeaders includes required auth headers" {
     var found_csrf = false;
     var found_cookie = false;
     for (headers) |h| {
-        if (std.mem.eql(u8, h[0], "Authorization")) {
-            try testing.expect(std.mem.startsWith(u8, h[1], "Bearer "));
+        if (std.mem.eql(u8, h.name, "Authorization")) {
+            try testing.expect(std.mem.startsWith(u8, h.value, "Bearer "));
             found_auth = true;
         }
-        if (std.mem.eql(u8, h[0], "X-Csrf-Token")) {
-            try testing.expectEqualStrings("test_ct0", h[1]);
+        if (std.mem.eql(u8, h.name, "X-Csrf-Token")) {
+            try testing.expectEqualStrings("test_ct0", h.value);
             found_csrf = true;
         }
-        if (std.mem.eql(u8, h[0], "Cookie")) {
-            try testing.expect(std.mem.indexOf(u8, h[1], "auth_token=test_token") != null);
+        if (std.mem.eql(u8, h.name, "Cookie")) {
+            try testing.expect(std.mem.indexOf(u8, h.value, "auth_token=test_token") != null);
             found_cookie = true;
         }
     }
@@ -1805,8 +1806,8 @@ test "buildHeaders includes Content-Type for POST" {
 
     var found_content_type = false;
     for (post_headers) |h| {
-        if (std.mem.eql(u8, h[0], "Content-Type")) {
-            try testing.expectEqualStrings("application/json", h[1]);
+        if (std.mem.eql(u8, h.name, "Content-Type")) {
+            try testing.expectEqualStrings("application/json", h.value);
             found_content_type = true;
         }
     }
