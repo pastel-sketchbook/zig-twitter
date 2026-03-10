@@ -41,7 +41,7 @@ export interface UserProfile {
 }
 
 export type InputMode = 'none' | 'search'
-export type FeedSource = 'timeline' | 'bookmarks' | 'search'
+export type FeedSource = 'timeline' | 'bookmarks' | 'search' | 'user-posts'
 
 export function createAppState() {
   // View state
@@ -54,6 +54,8 @@ export function createAppState() {
   const [selectedTweet, setSelectedTweet] = createSignal<Tweet | null>(null)
   const [userProfile, setUserProfile] = createSignal<UserProfile | null>(null)
   const [searchQuery, setSearchQuery] = createSignal('')
+  const [cursor, setCursor] = createSignal<string | null>(null)
+  const [userPostsTarget, setUserPostsTarget] = createSignal('')
 
   // Selection state
   const [selectedTweetIdx, setSelectedTweetIdx] = createSignal(0)
@@ -103,8 +105,10 @@ export function createAppState() {
     successTimer = setTimeout(() => {
       if (status() === message) {
         const tweetCount = tweets().length
+        const hasMore = !!cursor()
+        const morePart = hasMore ? ', m more' : ''
         setStatus(
-          `${tweetCount} tweet${tweetCount === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail, f feed type, s search, T theme, q quit`
+          `${tweetCount} tweet${tweetCount === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail${morePart}, T theme, q quit`
         )
       }
       successTimer = null
@@ -129,6 +133,10 @@ export function createAppState() {
     setUserProfile,
     searchQuery,
     setSearchQuery,
+    cursor,
+    setCursor,
+    userPostsTarget,
+    setUserPostsTarget,
 
     // Selection state
     selectedTweetIdx,

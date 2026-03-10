@@ -88,6 +88,17 @@ interface RawUserProfile {
   createdAt: string
 }
 
+// Paginated response wrappers from the CLI --json output.
+interface PaginatedTweetsResponse {
+  tweets: RawTweet[]
+  cursor: string | null
+}
+
+interface PaginatedUsersResponse {
+  users: RawUserProfile[]
+  cursor: string | null
+}
+
 function mapTweet(raw: RawTweet): Tweet {
   return {
     id: raw.id,
@@ -147,14 +158,17 @@ export interface FetchResult<T> {
   data: T
   error?: string
   stderr?: string
+  cursor?: string | null
 }
 
 export async function fetchFeed(
   type: 'for_you' | 'following',
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<Tweet[]>> {
-  const args = ['feed', '--json', '--type', type === 'for_you' ? 'for_you' : 'following']
+  const args = ['feed', '--json', '--type', type === 'for_you' ? 'for-you' : 'following']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -168,16 +182,17 @@ export async function fetchFeed(
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
 }
 
-export async function fetchBookmarks(max?: number): Promise<FetchResult<Tweet[]>> {
+export async function fetchBookmarks(max?: number, cursor?: string): Promise<FetchResult<Tweet[]>> {
   const args = ['favorites', '--json']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -186,8 +201,8 @@ export async function fetchBookmarks(max?: number): Promise<FetchResult<Tweet[]>
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
@@ -196,11 +211,13 @@ export async function fetchBookmarks(max?: number): Promise<FetchResult<Tweet[]>
 export async function fetchSearch(
   query: string,
   type?: string,
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<Tweet[]>> {
   const args = ['search', query, '--json']
   if (type) args.push('--type', type)
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -209,8 +226,8 @@ export async function fetchSearch(
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
@@ -230,8 +247,8 @@ export async function fetchTweetDetail(
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
@@ -239,10 +256,12 @@ export async function fetchTweetDetail(
 
 export async function fetchUserPosts(
   screenName: string,
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<Tweet[]>> {
   const args = ['user-posts', screenName, '--json']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -251,8 +270,8 @@ export async function fetchUserPosts(
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
@@ -260,10 +279,12 @@ export async function fetchUserPosts(
 
 export async function fetchUserLikes(
   screenName: string,
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<Tweet[]>> {
   const args = ['likes', screenName, '--json']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -272,8 +293,8 @@ export async function fetchUserLikes(
   }
 
   try {
-    const raw: RawTweet[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapTweet) }
+    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse tweet JSON' }
   }
@@ -281,10 +302,12 @@ export async function fetchUserLikes(
 
 export async function fetchFollowers(
   screenName: string,
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<UserProfile[]>> {
   const args = ['followers', screenName, '--json']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -293,8 +316,8 @@ export async function fetchFollowers(
   }
 
   try {
-    const raw: RawUserProfile[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapUserProfile) }
+    const parsed: PaginatedUsersResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.users.map(mapUserProfile), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse user JSON' }
   }
@@ -302,10 +325,12 @@ export async function fetchFollowers(
 
 export async function fetchFollowing(
   screenName: string,
-  max?: number
+  max?: number,
+  cursor?: string
 ): Promise<FetchResult<UserProfile[]>> {
   const args = ['following', screenName, '--json']
   if (max) args.push('--max', String(max))
+  if (cursor) args.push('--cursor', cursor)
 
   const result = await exec(args)
 
@@ -314,8 +339,8 @@ export async function fetchFollowing(
   }
 
   try {
-    const raw: RawUserProfile[] = JSON.parse(result.stdout)
-    return { success: true, data: raw.map(mapUserProfile) }
+    const parsed: PaginatedUsersResponse = JSON.parse(result.stdout)
+    return { success: true, data: parsed.users.map(mapUserProfile), cursor: parsed.cursor }
   } catch {
     return { success: false, data: [], error: 'Failed to parse user JSON' }
   }

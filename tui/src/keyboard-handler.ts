@@ -1,0 +1,238 @@
+import type { Handlers } from './handlers'
+import type { AppState } from './state'
+import { bookmarkStatus, detailStatus, feedStatus, searchStatus, userPostsStatus } from './status'
+
+export function createKeyboardHandler(state: AppState, handlers: Handlers) {
+  return (key: { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean }) => {
+    const { name, sequence } = key
+
+    // Global force-quit: Ctrl+C always works regardless of input mode
+    if (key.ctrl && name === 'c') {
+      process.exit(0)
+    }
+
+    // Input mode: route keys to input dialog
+    if (state.inputMode() !== 'none') {
+      handleInputMode(key, state, handlers)
+      return
+    }
+
+    // Global keys
+    if (sequence === 'q') {
+      process.exit(0)
+    }
+
+    if (sequence === 'T') {
+      const next = state.cycleTheme()
+      if (next) {
+        const themes = state.allThemes()
+        const idx = state.currentThemeIdx()
+        state.setSuccessStatus(`Theme: ${next.name} (${idx + 1}/${themes.length})`)
+      }
+      return
+    }
+
+    if (state.view() === 'feed') {
+      handleFeedView(key, state, handlers)
+    } else if (state.view() === 'detail') {
+      handleDetailView(key, state, handlers)
+    } else if (state.view() === 'user') {
+      handleUserView(key, state, handlers)
+    }
+  }
+}
+
+function handleInputMode(
+  key: { name?: string; sequence?: string },
+  state: AppState,
+  handlers: Handlers
+) {
+  const { name, sequence } = key
+
+  if (name === 'escape') {
+    state.setInputMode('none')
+    state.setInputValue('')
+    state.setStatus(currentFeedStatus(state))
+    return
+  }
+  if (name === 'return') {
+    const value = state.inputValue().trim()
+    state.setInputMode('none')
+    state.setInputValue('')
+    if (value) {
+      void handlers.loadSearch(value)
+    }
+    return
+  }
+  if (name === 'backspace') {
+    state.setInputValue((prev) => prev.slice(0, -1))
+    return
+  }
+  // Printable character
+  if (sequence && sequence.length === 1 && sequence.charCodeAt(0) >= 32) {
+    state.setInputValue((prev) => prev + sequence)
+  }
+}
+
+function handleFeedView(
+  key: { name?: string; sequence?: string },
+  state: AppState,
+  handlers: Handlers
+) {
+  const { name, sequence } = key
+  const tweets = state.tweets()
+
+  // Esc returns to timeline from bookmarks/search
+  if (name === 'escape' && state.feedSource() !== 'timeline') {
+    void handlers.loadFeed()
+    return
+  }
+
+  if (name === 'up' || sequence === 'k') {
+    const newIdx = Math.max(0, state.selectedTweetIdx() - 1)
+    state.setSelectedTweetIdx(newIdx)
+    const rowHeight = 3
+    const currentScroll = state.listScrollTop()
+    if (newIdx * rowHeight < currentScroll) {
+      state.setListScrollTop(newIdx * rowHeight)
+    }
+    return
+  }
+  if (name === 'down' || sequence === 'j') {
+    const newIdx = Math.min(tweets.length - 1, state.selectedTweetIdx() + 1)
+    state.setSelectedTweetIdx(newIdx)
+    const rowHeight = 3
+    const currentScroll = state.listScrollTop()
+    const visibleHeight = state.dimensions().height - 5
+    if ((newIdx + 1) * rowHeight > currentScroll + visibleHeight) {
+      state.setListScrollTop((newIdx + 1) * rowHeight - visibleHeight)
+    }
+    return
+  }
+  if (name === 'return') {
+    const tweet = tweets[state.selectedTweetIdx()]
+    if (tweet) {
+      state.setSelectedTweet(tweet)
+      state.setView('detail')
+      state.setStatus(detailStatus())
+    }
+    return
+  }
+  if (sequence === 'f') {
+    const next = state.feedType() === 'for_you' ? 'following' : 'for_you'
+    state.setFeedType(next)
+    state.setSuccessStatus(`Feed: ${next === 'for_you' ? 'For You' : 'Following'}`)
+    void handlers.loadFeed()
+    return
+  }
+  if (sequence === 'R') {
+    void handlers.loadFeed()
+    return
+  }
+  if (sequence === 'B') {
+    void handlers.loadBookmarks()
+    return
+  }
+  if (sequence === 's') {
+    state.setInputMode('search')
+    state.setInputValue('')
+    state.setInputPrompt('Search Twitter:')
+    state.setStatus('Type search query — Enter search, Esc cancel')
+    return
+  }
+  if (sequence === 'm') {
+    if (state.cursor()) {
+      void handlers.loadMore()
+    }
+  }
+}
+
+function handleDetailView(
+  key: { name?: string; sequence?: string },
+  state: AppState,
+  handlers: Handlers
+) {
+  const { name, sequence } = key
+
+  if (name === 'escape') {
+    state.setView('feed')
+    state.setSelectedTweet(null)
+    state.setStatus(currentFeedStatus(state))
+    return
+  }
+  if (sequence === 'l') {
+    void handlers.like()
+    return
+  }
+  if (sequence === 'L') {
+    void handlers.unlike()
+    return
+  }
+  if (sequence === 'r') {
+    void handlers.doRetweet()
+    return
+  }
+  if (sequence === 'R') {
+    void handlers.doUnretweet()
+    return
+  }
+  if (sequence === 'b') {
+    void handlers.bookmark()
+    return
+  }
+  if (sequence === 'B') {
+    void handlers.unbookmark()
+    return
+  }
+  if (sequence === 'u') {
+    const tweet = state.selectedTweet()
+    if (tweet) {
+      void handlers.loadUser(tweet.authorHandle)
+    }
+  }
+}
+
+function handleUserView(
+  key: { name?: string; sequence?: string },
+  state: AppState,
+  handlers: Handlers
+) {
+  const { name, sequence } = key
+
+  if (name === 'escape') {
+    const tweet = state.selectedTweet()
+    if (tweet) {
+      state.setView('detail')
+      state.setStatus(detailStatus())
+    } else {
+      state.setView('feed')
+      state.setStatus(currentFeedStatus(state))
+    }
+    state.setUserProfile(null)
+    return
+  }
+  if (sequence === 'p') {
+    const user = state.userProfile()
+    if (user) {
+      void handlers.loadUserPosts(user.screenName)
+    }
+  }
+}
+
+/// Returns the correct status string for the current feed source, respecting cursor state.
+function currentFeedStatus(state: AppState): string {
+  const count = state.tweets().length
+  const hasMore = !!state.cursor()
+  const source = state.feedSource()
+
+  if (source === 'bookmarks') {
+    return bookmarkStatus(count, hasMore)
+  }
+  if (source === 'search') {
+    return searchStatus(count, state.searchQuery(), hasMore)
+  }
+  if (source === 'user-posts') {
+    return userPostsStatus(count, state.userPostsTarget(), hasMore)
+  }
+  return feedStatus(count, hasMore)
+}
