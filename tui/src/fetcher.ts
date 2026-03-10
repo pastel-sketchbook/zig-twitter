@@ -93,17 +93,6 @@ interface RawUserProfile {
   createdAt: string
 }
 
-// Paginated response wrappers from the CLI --json output.
-interface PaginatedTweetsResponse {
-  tweets: RawTweet[]
-  cursor: string | null
-}
-
-interface PaginatedUsersResponse {
-  users: RawUserProfile[]
-  cursor: string | null
-}
-
 function mapTweet(raw: RawTweet): Tweet {
   return {
     id: raw.id,
@@ -156,6 +145,42 @@ function mapUserProfile(raw: RawUserProfile): UserProfile {
   }
 }
 
+// --- Defensive parse helpers ---
+
+function parseTweetsResponse(stdout: string): FetchResult<Tweet[]> {
+  const parsed = JSON.parse(stdout)
+  const rawTweets = parsed?.tweets
+  if (!Array.isArray(rawTweets)) {
+    return {
+      success: false,
+      data: [],
+      error: `Unexpected JSON format: missing "tweets" array`,
+    }
+  }
+  return {
+    success: true,
+    data: rawTweets.map(mapTweet),
+    cursor: parsed.cursor ?? null,
+  }
+}
+
+function parseUsersResponse(stdout: string): FetchResult<UserProfile[]> {
+  const parsed = JSON.parse(stdout)
+  const rawUsers = parsed?.users
+  if (!Array.isArray(rawUsers)) {
+    return {
+      success: false,
+      data: [],
+      error: `Unexpected JSON format: missing "users" array`,
+    }
+  }
+  return {
+    success: true,
+    data: rawUsers.map(mapUserProfile),
+    cursor: parsed.cursor ?? null,
+  }
+}
+
 // --- Public fetch functions ---
 
 export interface FetchResult<T> {
@@ -187,11 +212,10 @@ export async function fetchFeed(
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse feed JSON: ${detail}` }
   }
 }
 
@@ -207,11 +231,10 @@ export async function fetchBookmarks(max?: number, cursor?: string): Promise<Fet
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse bookmarks JSON: ${detail}` }
   }
 }
 
@@ -233,11 +256,10 @@ export async function fetchSearch(
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse search JSON: ${detail}` }
   }
 }
 
@@ -255,11 +277,10 @@ export async function fetchTweetDetail(
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse tweet detail JSON: ${detail}` }
   }
 }
 
@@ -279,11 +300,10 @@ export async function fetchUserPosts(
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse user posts JSON: ${detail}` }
   }
 }
 
@@ -303,11 +323,10 @@ export async function fetchUserLikes(
   }
 
   try {
-    const parsed: PaginatedTweetsResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.tweets.map(mapTweet), cursor: parsed.cursor }
+    return parseTweetsResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse tweet JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse user likes JSON: ${detail}` }
   }
 }
 
@@ -327,11 +346,10 @@ export async function fetchFollowers(
   }
 
   try {
-    const parsed: PaginatedUsersResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.users.map(mapUserProfile), cursor: parsed.cursor }
+    return parseUsersResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse user JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse followers JSON: ${detail}` }
   }
 }
 
@@ -351,11 +369,10 @@ export async function fetchFollowing(
   }
 
   try {
-    const parsed: PaginatedUsersResponse = JSON.parse(result.stdout)
-    return { success: true, data: parsed.users.map(mapUserProfile), cursor: parsed.cursor }
+    return parseUsersResponse(result.stdout)
   } catch (e: unknown) {
     const detail = e instanceof Error ? e.message : String(e)
-    return { success: false, data: [], error: `Failed to parse user JSON: ${detail}` }
+    return { success: false, data: [], error: `Failed to parse following JSON: ${detail}` }
   }
 }
 
