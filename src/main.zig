@@ -120,6 +120,7 @@ pub const FeedOptions = struct {
     do_filter: bool = false,
     input_file: ?[]const u8 = null,
     output_file: ?[]const u8 = null,
+    cursor: ?[]const u8 = null,
 };
 
 pub const TimelineOptions = struct {
@@ -127,6 +128,7 @@ pub const TimelineOptions = struct {
     as_json: bool = false,
     do_filter: bool = false,
     output_file: ?[]const u8 = null,
+    cursor: ?[]const u8 = null,
 };
 
 pub const SearchOptions = struct {
@@ -135,6 +137,7 @@ pub const SearchOptions = struct {
     max_count: ?u32 = null,
     as_json: bool = false,
     do_filter: bool = false,
+    cursor: ?[]const u8 = null,
 };
 
 pub const UserTimelineOptions = struct {
@@ -142,12 +145,14 @@ pub const UserTimelineOptions = struct {
     max_count: ?u32 = null,
     as_json: bool = false,
     do_filter: bool = false,
+    cursor: ?[]const u8 = null,
 };
 
 pub const TweetOptions = struct {
     tweet_id: []const u8,
     max_count: ?u32 = null,
     as_json: bool = false,
+    cursor: ?[]const u8 = null,
 };
 
 pub const ListOptions = struct {
@@ -155,12 +160,14 @@ pub const ListOptions = struct {
     max_count: ?u32 = null,
     as_json: bool = false,
     do_filter: bool = false,
+    cursor: ?[]const u8 = null,
 };
 
 pub const UserListOptions = struct {
     screen_name: []const u8,
     max_count: ?u32 = null,
     as_json: bool = false,
+    cursor: ?[]const u8 = null,
 };
 
 pub const UserOptions = struct {
@@ -251,6 +258,10 @@ fn parseFeed(args: []const []const u8) ParseError!Command {
             i += 1;
             if (i >= args.len) return ParseError.MissingArgument;
             opts.output_file = args[i];
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else {
             return ParseError.InvalidOption;
         }
@@ -275,6 +286,10 @@ fn parseFavorites(args: []const []const u8) ParseError!Command {
             i += 1;
             if (i >= args.len) return ParseError.MissingArgument;
             opts.output_file = args[i];
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else {
             return ParseError.InvalidOption;
         }
@@ -300,6 +315,10 @@ fn parseSearch(args: []const []const u8) ParseError!Command {
             opts.as_json = true;
         } else if (std.mem.eql(u8, a, "--filter")) {
             opts.do_filter = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (query_set) return ParseError.InvalidOption;
             opts.query = a;
@@ -342,6 +361,10 @@ fn parseUserPosts(args: []const []const u8) ParseError!Command {
             opts.as_json = true;
         } else if (std.mem.eql(u8, a, "--filter")) {
             opts.do_filter = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (name_set) return ParseError.InvalidOption;
             opts.screen_name = a;
@@ -368,6 +391,10 @@ fn parseLikes(args: []const []const u8) ParseError!Command {
             opts.as_json = true;
         } else if (std.mem.eql(u8, a, "--filter")) {
             opts.do_filter = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (name_set) return ParseError.InvalidOption;
             opts.screen_name = a;
@@ -392,6 +419,10 @@ fn parseTweet(args: []const []const u8) ParseError!Command {
             opts.max_count = parseU32(args[i]) orelse return ParseError.InvalidValue;
         } else if (std.mem.eql(u8, a, "--json")) {
             opts.as_json = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (id_set) return ParseError.InvalidOption;
             opts.tweet_id = a;
@@ -418,6 +449,10 @@ fn parseList(args: []const []const u8) ParseError!Command {
             opts.as_json = true;
         } else if (std.mem.eql(u8, a, "--filter")) {
             opts.do_filter = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (id_set) return ParseError.InvalidOption;
             opts.list_id = a;
@@ -450,6 +485,10 @@ fn parseUserList(args: []const []const u8, comptime which: []const u8) ParseErro
             opts.max_count = parseU32(args[i]) orelse return ParseError.InvalidValue;
         } else if (std.mem.eql(u8, a, "--json")) {
             opts.as_json = true;
+        } else if (std.mem.eql(u8, a, "--cursor")) {
+            i += 1;
+            if (i >= args.len) return ParseError.MissingArgument;
+            opts.cursor = args[i];
         } else if (!std.mem.startsWith(u8, a, "-")) {
             if (name_set) return ParseError.InvalidOption;
             opts.screen_name = a;
@@ -718,16 +757,16 @@ fn getClient(gpa: Allocator, stderr: *IoWriter) !client_mod.TwitterClient {
     return client_mod.TwitterClient.init(gpa, cookies, cfg.rate_limit);
 }
 
-fn outputTweetsJson(tweets: []const models.Tweet, gpa: Allocator, stdout: *IoWriter) !void {
-    const json_str = try serialization.tweetsToJsonString(tweets, gpa);
+fn outputTweetsJson(tweets: []const models.Tweet, next_cursor: ?[]const u8, gpa: Allocator, stdout: *IoWriter) !void {
+    const json_str = try serialization.paginatedTweetsToJsonString(tweets, next_cursor, gpa);
     defer gpa.free(json_str);
     try stdout.writeAll(json_str);
     try stdout.writeAll("\n");
     try stdout.flush();
 }
 
-fn outputUsersJson(users: []const models.UserProfile, gpa: Allocator, stdout: *IoWriter) !void {
-    const json_str = try serialization.usersToJsonString(users, gpa);
+fn outputUsersJson(users: []const models.UserProfile, next_cursor: ?[]const u8, gpa: Allocator, stdout: *IoWriter) !void {
+    const json_str = try serialization.paginatedUsersToJsonString(users, next_cursor, gpa);
     defer gpa.free(json_str);
     try stdout.writeAll(json_str);
     try stdout.writeAll("\n");
@@ -833,7 +872,7 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
         }
 
         if (opts.as_json) {
-            try outputTweetsJson(filtered, gpa, stdout);
+            try outputTweetsJson(filtered, null, gpa, stdout);
             return;
         }
 
@@ -850,15 +889,15 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
     var client = try getClient(gpa, stderr);
     defer client.deinit();
 
-    const tweets = if (opts.feed_type == .following)
-        try client.fetchFollowingFeed(count)
+    const result = if (opts.feed_type == .following)
+        try client.fetchFollowingFeedWithCursor(count, opts.cursor)
     else
-        try client.fetchHomeTimeline(count);
+        try client.fetchHomeTimelineWithCursor(count, opts.cursor);
 
-    try stderr.print("Fetched {d} tweets\n", .{tweets.len});
+    try stderr.print("Fetched {d} tweets\n", .{result.tweets.len});
     try stderr.flush();
 
-    const filtered = try applyFilter(tweets, opts.do_filter, gpa, stderr);
+    const filtered = try applyFilter(result.tweets, opts.do_filter, gpa, stderr);
     defer gpa.free(filtered);
 
     if (opts.output_file) |path| {
@@ -866,7 +905,7 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
     }
 
     if (opts.as_json) {
-        try outputTweetsJson(filtered, gpa, stdout);
+        try outputTweetsJson(filtered, result.next_cursor, gpa, stdout);
         return;
     }
 
@@ -885,11 +924,11 @@ fn runFavorites(gpa: Allocator, opts: TimelineOptions, stderr: *IoWriter, stdout
     var client = try getClient(gpa, stderr);
     defer client.deinit();
 
-    const tweets = try client.fetchBookmarks(count);
-    try stderr.print("Fetched {d} favorites\n", .{tweets.len});
+    const result = try client.fetchBookmarksWithCursor(count, opts.cursor);
+    try stderr.print("Fetched {d} favorites\n", .{result.tweets.len});
     try stderr.flush();
 
-    const filtered = try applyFilter(tweets, opts.do_filter, gpa, stderr);
+    const filtered = try applyFilter(result.tweets, opts.do_filter, gpa, stderr);
     defer gpa.free(filtered);
 
     if (opts.output_file) |path| {
@@ -897,7 +936,7 @@ fn runFavorites(gpa: Allocator, opts: TimelineOptions, stderr: *IoWriter, stdout
     }
 
     if (opts.as_json) {
-        try outputTweetsJson(filtered, gpa, stdout);
+        try outputTweetsJson(filtered, result.next_cursor, gpa, stdout);
         return;
     }
 
@@ -915,15 +954,15 @@ fn runSearch(gpa: Allocator, opts: SearchOptions, stderr: *IoWriter, stdout: *Io
     var client = try getClient(gpa, stderr);
     defer client.deinit();
 
-    const tweets = try client.fetchSearch(opts.query, count, opts.product.toStr());
-    try stderr.print("Found {d} tweets\n", .{tweets.len});
+    const result = try client.fetchSearchWithCursor(opts.query, count, opts.product.toStr(), opts.cursor);
+    try stderr.print("Found {d} tweets\n", .{result.tweets.len});
     try stderr.flush();
 
-    const filtered = try applyFilter(tweets, opts.do_filter, gpa, stderr);
+    const filtered = try applyFilter(result.tweets, opts.do_filter, gpa, stderr);
     defer gpa.free(filtered);
 
     if (opts.as_json) {
-        try outputTweetsJson(filtered, gpa, stdout);
+        try outputTweetsJson(filtered, result.next_cursor, gpa, stdout);
         return;
     }
 
@@ -972,18 +1011,18 @@ fn runUserPosts(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, st
     const profile = try client.fetchUser(name);
     try stderr.print("Fetching @{s}'s tweets ({d})...\n", .{ name, count });
     try stderr.flush();
-    const tweets = try client.fetchUserTweets(profile.id, count);
-    try stderr.print("Fetched {d} tweets\n", .{tweets.len});
+    const result = try client.fetchUserTweetsWithCursor(profile.id, count, opts.cursor);
+    try stderr.print("Fetched {d} tweets\n", .{result.tweets.len});
     try stderr.flush();
 
     if (opts.as_json) {
-        try outputTweetsJson(tweets, gpa, stdout);
+        try outputTweetsJson(result.tweets, result.next_cursor, gpa, stdout);
         return;
     }
 
     var title_buf: [128]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "@{s} tweets -- {d}", .{ name, tweets.len }) catch "user tweets";
-    try outputTweetTable(tweets, gpa, title, stdout);
+    const title = std.fmt.bufPrint(&title_buf, "@{s} tweets -- {d}", .{ name, result.tweets.len }) catch "user tweets";
+    try outputTweetTable(result.tweets, gpa, title, stdout);
 }
 
 fn runLikes(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
@@ -999,15 +1038,15 @@ fn runLikes(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, stdout
     const profile = try client.fetchUser(name);
     try stderr.print("Fetching @{s}'s likes ({d})...\n", .{ name, count });
     try stderr.flush();
-    const tweets = try client.fetchUserLikes(profile.id, count);
-    try stderr.print("Fetched {d} likes\n", .{tweets.len});
+    const result = try client.fetchUserLikesWithCursor(profile.id, count, opts.cursor);
+    try stderr.print("Fetched {d} likes\n", .{result.tweets.len});
     try stderr.flush();
 
-    const filtered = try applyFilter(tweets, opts.do_filter, gpa, stderr);
+    const filtered = try applyFilter(result.tweets, opts.do_filter, gpa, stderr);
     defer gpa.free(filtered);
 
     if (opts.as_json) {
-        try outputTweetsJson(filtered, gpa, stdout);
+        try outputTweetsJson(filtered, result.next_cursor, gpa, stdout);
         return;
     }
 
@@ -1031,7 +1070,7 @@ fn runTweetCmd(gpa: Allocator, opts: TweetOptions, stderr: *IoWriter, stdout: *I
     try stderr.flush();
 
     if (opts.as_json) {
-        try outputTweetsJson(tweets, gpa, stdout);
+        try outputTweetsJson(tweets, null, gpa, stdout);
         return;
     }
 
@@ -1060,15 +1099,15 @@ fn runList(gpa: Allocator, opts: ListOptions, stderr: *IoWriter, stdout: *IoWrit
     var client = try getClient(gpa, stderr);
     defer client.deinit();
 
-    const tweets = try client.fetchListTimeline(opts.list_id, count);
-    try stderr.print("Fetched {d} tweets\n", .{tweets.len});
+    const result = try client.fetchListTimelineWithCursor(opts.list_id, count, opts.cursor);
+    try stderr.print("Fetched {d} tweets\n", .{result.tweets.len});
     try stderr.flush();
 
-    const filtered = try applyFilter(tweets, opts.do_filter, gpa, stderr);
+    const filtered = try applyFilter(result.tweets, opts.do_filter, gpa, stderr);
     defer gpa.free(filtered);
 
     if (opts.as_json) {
-        try outputTweetsJson(filtered, gpa, stdout);
+        try outputTweetsJson(filtered, result.next_cursor, gpa, stdout);
         return;
     }
 
@@ -1090,18 +1129,18 @@ fn runFollowers(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout
     const profile = try client.fetchUser(name);
     try stderr.print("Fetching followers ({d})...\n", .{count});
     try stderr.flush();
-    const users = try client.fetchFollowers(profile.id, count);
-    try stderr.print("Fetched {d} followers\n", .{users.len});
+    const result = try client.fetchFollowersWithCursor(profile.id, count, opts.cursor);
+    try stderr.print("Fetched {d} followers\n", .{result.users.len});
     try stderr.flush();
 
     if (opts.as_json) {
-        try outputUsersJson(users, gpa, stdout);
+        try outputUsersJson(result.users, result.next_cursor, gpa, stdout);
         return;
     }
 
     var title_buf: [128]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "@{s} followers -- {d}", .{ name, users.len }) catch "followers";
-    try outputUserTable(users, gpa, title, stdout);
+    const title = std.fmt.bufPrint(&title_buf, "@{s} followers -- {d}", .{ name, result.users.len }) catch "followers";
+    try outputUserTable(result.users, gpa, title, stdout);
 }
 
 fn runFollowing(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
@@ -1117,18 +1156,18 @@ fn runFollowing(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout
     const profile = try client.fetchUser(name);
     try stderr.print("Fetching following ({d})...\n", .{count});
     try stderr.flush();
-    const users = try client.fetchFollowing(profile.id, count);
-    try stderr.print("Fetched {d} following\n", .{users.len});
+    const result = try client.fetchFollowingWithCursor(profile.id, count, opts.cursor);
+    try stderr.print("Fetched {d} following\n", .{result.users.len});
     try stderr.flush();
 
     if (opts.as_json) {
-        try outputUsersJson(users, gpa, stdout);
+        try outputUsersJson(result.users, result.next_cursor, gpa, stdout);
         return;
     }
 
     var title_buf: [128]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "@{s} following -- {d}", .{ name, users.len }) catch "following";
-    try outputUserTable(users, gpa, title, stdout);
+    const title = std.fmt.bufPrint(&title_buf, "@{s} following -- {d}", .{ name, result.users.len }) catch "following";
+    try outputUserTable(result.users, gpa, title, stdout);
 }
 
 fn runPost(gpa: Allocator, opts: PostOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
@@ -1547,4 +1586,116 @@ test "loadTweetsFromFile returns error for invalid JSON" {
 
     const result = loadTweetsFromFile(tmp_path, alloc);
     try testing.expectError(error.InvalidJson, result);
+}
+
+test "parseFeed accepts --cursor flag" {
+    const cmd = try parseFeed(&.{ "--json", "--cursor", "abc123cursor" });
+    switch (cmd) {
+        .feed => |opts| {
+            try testing.expect(opts.as_json);
+            try testing.expectEqualStrings("abc123cursor", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseFeed cursor defaults to null" {
+    const cmd = try parseFeed(&.{"--json"});
+    switch (cmd) {
+        .feed => |opts| {
+            try testing.expect(opts.cursor == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseFavorites accepts --cursor flag" {
+    const cmd = try parseFavorites(&.{ "--json", "--cursor", "fav_cursor" });
+    switch (cmd) {
+        .favorites => |opts| {
+            try testing.expect(opts.as_json);
+            try testing.expectEqualStrings("fav_cursor", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseSearch accepts --cursor flag" {
+    const cmd = try parseSearch(&.{ "zig lang", "--json", "--cursor", "search_cur" });
+    switch (cmd) {
+        .search => |opts| {
+            try testing.expectEqualStrings("zig lang", opts.query);
+            try testing.expectEqualStrings("search_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseUserPosts accepts --cursor flag" {
+    const cmd = try parseUserPosts(&.{ "elonmusk", "--cursor", "up_cur" });
+    switch (cmd) {
+        .user_posts => |opts| {
+            try testing.expectEqualStrings("elonmusk", opts.screen_name);
+            try testing.expectEqualStrings("up_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseLikes accepts --cursor flag" {
+    const cmd = try parseLikes(&.{ "elonmusk", "--cursor", "likes_cur" });
+    switch (cmd) {
+        .likes => |opts| {
+            try testing.expectEqualStrings("likes_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseTweet accepts --cursor flag" {
+    const cmd = try parseTweet(&.{ "1234567890", "--cursor", "tweet_cur" });
+    switch (cmd) {
+        .tweet => |opts| {
+            try testing.expectEqualStrings("1234567890", opts.tweet_id);
+            try testing.expectEqualStrings("tweet_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseList accepts --cursor flag" {
+    const cmd = try parseList(&.{ "list123", "--cursor", "list_cur" });
+    switch (cmd) {
+        .list => |opts| {
+            try testing.expectEqualStrings("list123", opts.list_id);
+            try testing.expectEqualStrings("list_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseFollowers accepts --cursor flag" {
+    const cmd = try parseFollowers(&.{ "someuser", "--json", "--cursor", "fol_cur" });
+    switch (cmd) {
+        .followers => |opts| {
+            try testing.expectEqualStrings("someuser", opts.screen_name);
+            try testing.expectEqualStrings("fol_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseFollowing accepts --cursor flag" {
+    const cmd = try parseFollowing(&.{ "someuser", "--cursor", "fing_cur" });
+    switch (cmd) {
+        .following => |opts| {
+            try testing.expectEqualStrings("fing_cur", opts.cursor.?);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseFeed --cursor requires value" {
+    const result = parseFeed(&.{"--cursor"});
+    try testing.expectError(ParseError.MissingArgument, result);
 }

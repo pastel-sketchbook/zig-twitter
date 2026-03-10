@@ -197,6 +197,44 @@ pub fn userProfileToJsonString(user: UserProfile, allocator: Allocator) ![]const
     return try stringifyPretty(value, allocator);
 }
 
+/// Serialize a list of tweets with a pagination cursor as a wrapped JSON object:
+/// `{ "tweets": [...], "cursor": "..." | null }`
+/// Caller owns the returned memory.
+pub fn paginatedTweetsToJsonString(tweets: []const Tweet, cursor: ?[]const u8, allocator: Allocator) ![]const u8 {
+    var arr = json.Array.init(allocator);
+    for (tweets) |t| {
+        const val = try tweetToJson(t, allocator);
+        try arr.append(val);
+    }
+    var obj = json.ObjectMap.init(allocator);
+    try obj.put("tweets", .{ .array = arr });
+    if (cursor) |c| {
+        try obj.put("cursor", .{ .string = c });
+    } else {
+        try obj.put("cursor", .null);
+    }
+    return try stringifyPretty(.{ .object = obj }, allocator);
+}
+
+/// Serialize a list of users with a pagination cursor as a wrapped JSON object:
+/// `{ "users": [...], "cursor": "..." | null }`
+/// Caller owns the returned memory.
+pub fn paginatedUsersToJsonString(users: []const UserProfile, cursor: ?[]const u8, allocator: Allocator) ![]const u8 {
+    var arr = json.Array.init(allocator);
+    for (users) |u| {
+        const val = try userProfileToJson(u, allocator);
+        try arr.append(val);
+    }
+    var obj = json.ObjectMap.init(allocator);
+    try obj.put("users", .{ .array = arr });
+    if (cursor) |c| {
+        try obj.put("cursor", .{ .string = c });
+    } else {
+        try obj.put("cursor", .null);
+    }
+    return try stringifyPretty(.{ .object = obj }, allocator);
+}
+
 /// Deserialize a JSON array string into a slice of Tweets.
 /// Caller owns the returned slice; individual tweet strings reference the
 /// parsed JSON source kept alive by the arena allocator.
@@ -500,6 +538,71 @@ test "tweetsFromJsonString handles empty array" {
 
     const restored = try tweetsFromJsonString("[]", alloc);
     try testing.expectEqual(@as(usize, 0), restored.len);
+}
+
+test "paginatedTweetsToJsonString wraps tweets with cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const tweets = [_]Tweet{
+        .{
+            .id = "1",
+            .text = "First",
+            .author = .{ .id = "1", .name = "A", .screen_name = "a" },
+            .metrics = .{},
+            .created_at = "",
+        },
+    };
+
+    const str = try paginatedTweetsToJsonString(&tweets, "cursor_abc123", alloc);
+    const parsed = try json.parseFromSlice(json.Value, alloc, str, .{});
+    const obj = parsed.value.object;
+
+    // Should have "tweets" array and "cursor" string
+    const tweets_arr = obj.get("tweets").?.array;
+    try testing.expectEqual(@as(usize, 1), tweets_arr.items.len);
+    try testing.expectEqualStrings("cursor_abc123", obj.get("cursor").?.string);
+}
+
+test "paginatedTweetsToJsonString with null cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const tweets = [_]Tweet{
+        .{
+            .id = "1",
+            .text = "Only",
+            .author = .{ .id = "1", .name = "A", .screen_name = "a" },
+            .metrics = .{},
+            .created_at = "",
+        },
+    };
+
+    const str = try paginatedTweetsToJsonString(&tweets, null, alloc);
+    const parsed = try json.parseFromSlice(json.Value, alloc, str, .{});
+    const obj = parsed.value.object;
+
+    try testing.expectEqual(@as(usize, 1), obj.get("tweets").?.array.items.len);
+    try testing.expect(obj.get("cursor").? == .null);
+}
+
+test "paginatedUsersToJsonString wraps users with cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const users = [_]UserProfile{
+        .{ .id = "1", .name = "A", .screen_name = "a" },
+    };
+
+    const str = try paginatedUsersToJsonString(&users, "user_cursor_xyz", alloc);
+    const parsed = try json.parseFromSlice(json.Value, alloc, str, .{});
+    const obj = parsed.value.object;
+
+    try testing.expectEqual(@as(usize, 1), obj.get("users").?.array.items.len);
+    try testing.expectEqualStrings("user_cursor_xyz", obj.get("cursor").?.string);
 }
 
 test "usersToJsonString produces JSON array" {

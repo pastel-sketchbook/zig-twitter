@@ -544,6 +544,18 @@ pub const UserListParseResult = struct {
     next_cursor: ?[]const u8,
 };
 
+/// Public result type for paginated tweet fetches (includes cursor for TUI pagination).
+pub const PaginatedTweetResult = struct {
+    tweets: []Tweet,
+    next_cursor: ?[]const u8,
+};
+
+/// Public result type for paginated user fetches (includes cursor for TUI pagination).
+pub const PaginatedUserResult = struct {
+    users: []UserProfile,
+    next_cursor: ?[]const u8,
+};
+
 /// Parse timeline instructions into tweets and a pagination cursor.
 /// `instructions` should be the JSON array from the response path.
 /// Equivalent to Python `_parse_timeline_response`.
@@ -963,24 +975,27 @@ pub const TwitterClient = struct {
 
     /// Fetch home timeline ("For You" feed).
     pub fn fetchHomeTimeline(self: *TwitterClient, count_req: u32) ![]Tweet {
-        return self.fetchTimeline(.home_timeline, count_req, .{
+        const result = try self.fetchTimeline(.home_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
         });
+        return result.tweets;
     }
 
     /// Fetch following feed (latest/chronological).
     pub fn fetchFollowingFeed(self: *TwitterClient, count_req: u32) ![]Tweet {
-        return self.fetchTimeline(.home_latest_timeline, count_req, .{
+        const result = try self.fetchTimeline(.home_latest_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
         });
+        return result.tweets;
     }
 
     /// Fetch bookmarks.
     pub fn fetchBookmarks(self: *TwitterClient, count_req: u32) ![]Tweet {
-        return self.fetchTimeline(.bookmarks, count_req, .{
+        const result = try self.fetchTimeline(.bookmarks, count_req, .{
             .get_instructions_path = &.{ key("data"), key("bookmark_timeline_v2"), key("timeline"), key("instructions") },
             .alt_instructions_path = &.{ key("data"), key("bookmark_timeline"), key("timeline"), key("instructions") },
         });
+        return result.tweets;
     }
 
     /// Fetch a user's tweets by user ID.
@@ -990,10 +1005,11 @@ pub const TwitterClient = struct {
         try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
         try extra.put("withVoice", .{ .bool = true });
         try extra.put("withV2Timeline", .{ .bool = true });
-        return self.fetchTimeline(.user_tweets, count_req, .{
+        const result = try self.fetchTimeline(.user_tweets, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
         });
+        return result.tweets;
     }
 
     /// Fetch a user's liked tweets by user ID.
@@ -1004,11 +1020,12 @@ pub const TwitterClient = struct {
         try extra.put("withClientEventToken", .{ .bool = false });
         try extra.put("withBirdwatchNotes", .{ .bool = false });
         try extra.put("withVoice", .{ .bool = true });
-        return self.fetchTimeline(.likes, count_req, .{
+        const result = try self.fetchTimeline(.likes, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
             .override_base_variables = true,
         });
+        return result.tweets;
     }
 
     /// Search tweets by query.
@@ -1017,11 +1034,12 @@ pub const TwitterClient = struct {
         try extra.put("rawQuery", .{ .string = query_str });
         try extra.put("querySource", .{ .string = "typed_query" });
         try extra.put("product", .{ .string = product });
-        return self.fetchTimeline(.search_timeline, count_req, .{
+        const result = try self.fetchTimeline(.search_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("search_by_raw_query"), key("search_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
             .override_base_variables = true,
         });
+        return result.tweets;
     }
 
     /// Fetch tweet detail (single tweet with replies).
@@ -1043,24 +1061,26 @@ pub const TwitterClient = struct {
         try ft.put("withGrokAnalyze", .{ .bool = false });
         try ft.put("withDisallowedReplyControls", .{ .bool = false });
 
-        return self.fetchTimeline(.tweet_detail, count_req, .{
+        const result = try self.fetchTimeline(.tweet_detail, count_req, .{
             .get_instructions_path = &.{ key("data"), key("threaded_conversation_with_injections_v2"), key("instructions") },
             .alt_instructions_path = &.{ key("data"), key("tweetResult"), key("result"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
             .override_base_variables = true,
             .field_toggles = .{ .object = ft },
         });
+        return result.tweets;
     }
 
     /// Fetch a Twitter List's timeline.
     pub fn fetchListTimeline(self: *TwitterClient, list_id: []const u8, count_req: u32) ![]Tweet {
         var extra = json.ObjectMap.init(self.allocator);
         try extra.put("listId", .{ .string = list_id });
-        return self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
+        const result = try self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("list"), key("tweets_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
             .override_base_variables = true,
         });
+        return result.tweets;
     }
 
     /// Fetch a user profile by screen name.
@@ -1109,12 +1129,107 @@ pub const TwitterClient = struct {
 
     /// Fetch a user's followers by user ID.
     pub fn fetchFollowers(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]UserProfile {
-        return self.fetchUserList(.followers, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") });
+        const result = try self.fetchUserList(.followers, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") }, null);
+        return result.users;
     }
 
     /// Fetch accounts a user is following by user ID.
     pub fn fetchFollowing(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]UserProfile {
-        return self.fetchUserList(.following, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") });
+        const result = try self.fetchUserList(.following, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") }, null);
+        return result.users;
+    }
+
+    // ── Paginated Fetch Methods (with cursor) ─────────────────────────
+
+    /// Fetch home timeline with cursor support for pagination.
+    pub fn fetchHomeTimelineWithCursor(self: *TwitterClient, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        return self.fetchTimeline(.home_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch following feed with cursor support for pagination.
+    pub fn fetchFollowingFeedWithCursor(self: *TwitterClient, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        return self.fetchTimeline(.home_latest_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("home"), key("home_timeline_urt"), key("instructions") },
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch bookmarks with cursor support for pagination.
+    pub fn fetchBookmarksWithCursor(self: *TwitterClient, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        return self.fetchTimeline(.bookmarks, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("bookmark_timeline_v2"), key("timeline"), key("instructions") },
+            .alt_instructions_path = &.{ key("data"), key("bookmark_timeline"), key("timeline"), key("instructions") },
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch a user's tweets with cursor support for pagination.
+    pub fn fetchUserTweetsWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("userId", .{ .string = user_id });
+        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put("withVoice", .{ .bool = true });
+        try extra.put("withV2Timeline", .{ .bool = true });
+        return self.fetchTimeline(.user_tweets, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch a user's liked tweets with cursor support for pagination.
+    pub fn fetchUserLikesWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("userId", .{ .string = user_id });
+        try extra.put("includePromotedContent", .{ .bool = false });
+        try extra.put("withClientEventToken", .{ .bool = false });
+        try extra.put("withBirdwatchNotes", .{ .bool = false });
+        try extra.put("withVoice", .{ .bool = true });
+        return self.fetchTimeline(.likes, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Search tweets with cursor support for pagination.
+    pub fn fetchSearchWithCursor(self: *TwitterClient, query_str: []const u8, count_req: u32, product: []const u8, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("rawQuery", .{ .string = query_str });
+        try extra.put("querySource", .{ .string = "typed_query" });
+        try extra.put("product", .{ .string = product });
+        return self.fetchTimeline(.search_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("search_by_raw_query"), key("search_timeline"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch a Twitter List's timeline with cursor support for pagination.
+    pub fn fetchListTimelineWithCursor(self: *TwitterClient, list_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
+        var extra = json.ObjectMap.init(self.allocator);
+        try extra.put("listId", .{ .string = list_id });
+        return self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
+            .get_instructions_path = &.{ key("data"), key("list"), key("tweets_timeline"), key("timeline"), key("instructions") },
+            .extra_variables = .{ .object = extra },
+            .override_base_variables = true,
+            .initial_cursor = cursor_val,
+        });
+    }
+
+    /// Fetch a user's followers with cursor support for pagination.
+    pub fn fetchFollowersWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedUserResult {
+        return self.fetchUserList(.followers, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") }, cursor_val);
+    }
+
+    /// Fetch accounts a user is following with cursor support for pagination.
+    pub fn fetchFollowingWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedUserResult {
+        return self.fetchUserList(.following, user_id, count_req, &.{ key("data"), key("user"), key("result"), key("timeline"), key("timeline"), key("instructions") }, cursor_val);
     }
 
     // ── Write Methods ─────────────────────────────────────────────────
@@ -1208,6 +1323,7 @@ pub const TwitterClient = struct {
         extra_variables: json.Value = .null,
         override_base_variables: bool = false,
         field_toggles: ?json.Value = null,
+        initial_cursor: ?[]const u8 = null,
     };
 
     /// Generic paginated timeline fetcher.
@@ -1218,13 +1334,13 @@ pub const TwitterClient = struct {
         operation: constants.Operation,
         count_req: u32,
         opts: TimelineFetchOptions,
-    ) ![]Tweet {
+    ) !PaginatedTweetResult {
         const count = self.capCount(count_req);
-        if (count == 0) return &.{};
+        if (count == 0) return .{ .tweets = &.{}, .next_cursor = null };
 
         var tweets: std.ArrayListUnmanaged(Tweet) = .{};
         var seen_ids = std.StringHashMapUnmanaged(void){};
-        var cursor: ?[]const u8 = null;
+        var cursor: ?[]const u8 = opts.initial_cursor;
 
         // max_attempts prevents infinite loops
         const max_attempts: u32 = @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(count)) / 20.0))) + 2;
@@ -1299,10 +1415,12 @@ pub const TwitterClient = struct {
         }
 
         // Trim to requested count
-        if (tweets.items.len > count) {
-            return tweets.items[0..count];
-        }
-        return tweets.items;
+        const final_tweets = if (tweets.items.len > count)
+            tweets.items[0..count]
+        else
+            tweets.items;
+
+        return .{ .tweets = final_tweets, .next_cursor = cursor };
     }
 
     /// Generic paginated user list fetcher (for followers/following).
@@ -1312,13 +1430,14 @@ pub const TwitterClient = struct {
         user_id: []const u8,
         count_req: u32,
         instructions_path: []const PathKey,
-    ) ![]UserProfile {
+        initial_cursor: ?[]const u8,
+    ) !PaginatedUserResult {
         const count = self.capCount(count_req);
-        if (count == 0) return &.{};
+        if (count == 0) return .{ .users = &.{}, .next_cursor = null };
 
         var users: std.ArrayListUnmanaged(UserProfile) = .{};
         var seen_ids = std.StringHashMapUnmanaged(void){};
-        var cursor: ?[]const u8 = null;
+        var cursor: ?[]const u8 = initial_cursor;
 
         const max_attempts: u32 = @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(count)) / 20.0))) + 2;
         var attempts: u32 = 0;
@@ -1362,10 +1481,12 @@ pub const TwitterClient = struct {
             }
         }
 
-        if (users.items.len > count) {
-            return users.items[0..count];
-        }
-        return users.items;
+        const final_users = if (users.items.len > count)
+            users.items[0..count]
+        else
+            users.items;
+
+        return .{ .users = final_users, .next_cursor = cursor };
     }
 };
 
