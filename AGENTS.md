@@ -4,15 +4,24 @@ You are a senior software engineer who follows Kent Beck's Test-Driven Developme
 
 # SCOPE OF THIS REPOSITORY
 
-This repository contains `zig-twitter`, a Zig port of the [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) project. It is intended to be a fully functional Zig version of the terminal-first Twitter/X CLI tool, supporting timeline feeds, bookmarks, search, user lookups, tweet detail, and write operations (post, delete, like, retweet, bookmark) — all without API keys, using cookie-based authentication.
+This repository contains `zig-twitter`, a terminal-first Twitter/X client with two interfaces:
+
+1. **CLI** (Zig) — A compiled binary that talks directly to the Twitter GraphQL API using cookie-based authentication. Supports ANSI-formatted terminal output and `--json` structured output for scripting.
+2. **TUI** (TypeScript/Bun) — An OpenTUI + SolidJS reactive terminal interface in `tui/` that shells out to the CLI binary with `--json` flags, parsing stdout to drive a rich interactive experience.
+
+The CLI is a Zig port of [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) (Python). The TUI is a separate sub-project that consumes the CLI as a subprocess.
+
+See [docs/rationale/0001_cli_tui_hybrid.md](docs/rationale/0001_cli_tui_hybrid.md) for the detailed architecture rationale.
 
 ## Dependencies
 
-`zig-twitter` uses the Zig standard library extensively (e.g., `std.http.Client` for HTTP requests, `std.json` for JSON parsing/serialization, `std.fs` for file I/O, `std.mem`, `std.fmt`). No external Zig packages are expected initially; the standard library covers HTTP, JSON, and CLI argument parsing needs.
+**Zig CLI:** Uses the Zig standard library exclusively (`std.http.Client`, `std.json`, `std.fs`, `std.mem`, `std.fmt`). No external Zig packages.
+
+**TUI sub-project (`tui/`):** Bun runtime, `@opentui/solid` (npm), `solid-js`, `@biomejs/biome` (dev).
 
 ## Python to Zig Component Mapping
 
-We are porting the logical pipeline of `jackwener/twitter-cli` using Zig-native approaches:
+We ported the logical pipeline of `jackwener/twitter-cli` using Zig-native approaches:
 
 | Python Component | Zig Equivalent |
 | :--- | :--- |
@@ -20,7 +29,7 @@ We are porting the logical pipeline of `jackwener/twitter-cli` using Zig-native 
 | `rich` (terminal formatting) | Custom terminal formatter using ANSI escape codes |
 | `browser-cookie3` (cookie extraction) | Environment variable auth (`TWITTER_AUTH_TOKEN` + `TWITTER_CT0`) initially; native cookie extraction later |
 | `curl_cffi` / `requests` (HTTP client) | `std.http.Client` with TLS |
-| `PyYAML` (config parsing) | Custom YAML subset parser or compile-time config |
+| `PyYAML` (config parsing) | Custom TOML parser for `~/.zig-twitter/config.toml` |
 | `beautifulsoup4` (HTML parsing) | Custom minimal HTML/query-ID parser if needed |
 | `xclienttransaction` (X client transaction header) | Custom Zig implementation of transaction ID generation |
 | Python dataclasses / models | Zig structs with explicit fields |
@@ -31,25 +40,59 @@ We are porting the logical pipeline of `jackwener/twitter-cli` using Zig-native 
 
 ```
 zig-twitter/
-├── build.zig           # Build system configuration
-├── build.zig.zon       # Package metadata
-├── Taskfile.yml        # Task runner for local dev ergonomics
-├── AGENTS.md           # Development guidelines
-├── source.txt          # Upstream Python project reference
-├── src/
-│   ├── root.zig        # Public API re-exports for testing
-│   ├── main.zig        # CLI entry point (feed, favorites, search, user, etc.)
-│   ├── client.zig      # Twitter API client (GraphQL endpoints, pagination)
-│   ├── auth.zig        # Cookie-based authentication
-│   ├── config.zig      # YAML/config loading and defaults
-│   ├── constants.zig   # API URLs, GraphQL query IDs, headers
-│   ├── filter.zig      # Tweet scoring and filtering logic
-│   ├── formatter.zig   # Terminal output formatting (tables, profiles, detail)
-│   ├── serialization.zig # JSON import/export of tweets and users
-│   └── models.zig      # Data models: Tweet, User, UserProfile
+├── build.zig               # Build system configuration
+├── build.zig.zon            # Package metadata
+├── Taskfile.yml             # Task runner for local dev ergonomics
+├── AGENTS.md                # Development guidelines (this file)
+├── README.md                # Project overview and usage
+├── source.txt               # Upstream Python project reference
+├── docs/
+│   └── rationale/           # Architecture decision records
+│       └── 0001_cli_tui_hybrid.md
+├── src/                     # Zig CLI source
+│   ├── root.zig             # Public API re-exports for testing
+│   ├── main.zig             # CLI entry point, arg parsing, command dispatch
+│   ├── client.zig           # Twitter API client (GraphQL, pagination, cursors)
+│   ├── auth.zig             # Cookie-based authentication
+│   ├── config.zig           # TOML config loading and defaults
+│   ├── constants.zig        # API URLs, GraphQL query IDs, headers
+│   ├── filter.zig           # Tweet scoring and filtering logic
+│   ├── formatter.zig        # Terminal output formatting (tables, profiles, detail)
+│   ├── serialization.zig    # JSON import/export of tweets, users, paginated results
+│   └── models.zig           # Data models: Tweet, User, UserProfile
+└── tui/                     # OpenTUI terminal interface (TypeScript/Bun)
+    ├── package.json
+    ├── bunfig.toml
+    ├── tsconfig.json
+    ├── biome.json
+    ├── themes/              # 8 GPUI JSON theme files
+    └── src/
+        ├── index.tsx         # TUI entry point (calls render())
+        ├── App.tsx           # Root component — wires state, handlers, keyboard
+        ├── state.ts          # Reactive state (SolidJS signals)
+        ├── fetcher.ts        # Subprocess bridge: spawns CLI binary, parses JSON stdout
+        ├── keyboard-handler.ts  # Keyboard event dispatch
+        ├── status.ts         # Status bar message formatters
+        ├── theme.ts          # Theme interface + dark/light built-ins
+        ├── theme-loader.ts   # GPUI theme loading + ~/.zig-twitter/prefs.json persistence
+        ├── status-parser.ts  # Badge classification for status bar
+        ├── utils.ts          # Shared utilities (formatCount, etc.)
+        ├── handlers/
+        │   ├── index.ts          # Composes all handlers
+        │   ├── feed-handlers.ts  # loadFeed, loadBookmarks, loadSearch, loadMore
+        │   ├── user-handlers.ts  # loadUser, loadUserPosts
+        │   └── action-handlers.ts # like, unlike, retweet, bookmark wrappers
+        └── components/
+            ├── Header.tsx
+            ├── StatusBar.tsx
+            ├── TweetListView.tsx
+            ├── TweetDetailView.tsx
+            ├── InputDialog.tsx
+            └── UserProfileView.tsx
 ```
 
 **Key design decisions:**
+- **Hybrid CLI/TUI architecture**: The Zig binary is the single source of truth for Twitter API interaction. The TUI is a presentation layer that consumes CLI JSON output via subprocess spawning. This keeps the Zig core testable and scriptable independently of the TUI.
 - Bottom-up, incremental development strategy
 - Mirror the Python module structure 1:1 for traceability during porting
 - Use Zig's `std.http.Client` for all Twitter GraphQL API calls
@@ -57,6 +100,38 @@ zig-twitter/
 - Explicit memory management with arena allocators for request/response lifetimes
 - All public API exposed through `root.zig` for testing
 - JSON parsing/serialization via `std.json`
+- **CLI `--json` contract**: All read commands support `--json` which wraps output in `{ "tweets": [...], "cursor": "..." }` or `{ "users": [...], "cursor": "..." }`. Single-object endpoints (e.g., `user`) return a plain object. The TUI depends on this contract.
+- **Cursor-based pagination**: The CLI supports `--cursor` to resume from a pagination cursor. The TUI stores the cursor and uses it for "load more" functionality.
+- **Terminal lifecycle**: The TUI uses `renderer.destroy()` (not `process.exit()`) for clean exit — this restores raw mode, alternate screen, and cursor state.
+
+## CLI JSON output contract
+
+The TUI depends on a stable JSON contract from the CLI `--json` flag:
+
+**Tweet endpoints** (`feed`, `favorites`, `search`, `user-posts`, `likes`, `tweet`, `list`):
+```json
+{ "tweets": [ { "id": "...", "text": "...", ... } ], "cursor": "..." | null }
+```
+
+**User list endpoints** (`followers`, `following`):
+```json
+{ "users": [ { "id": "...", "name": "...", ... } ], "cursor": "..." | null }
+```
+
+**Single user endpoint** (`user`):
+```json
+{ "id": "...", "name": "...", "screenName": "...", ... }
+```
+
+**Write commands** (`post`, `delete`, `like`, `unlike`, `rt`, `unrt`, `favorite`, `unfavorite`):
+No stdout output. Status messages go to stderr. Exit code 0 = success, 1 = error.
+
+**Key conventions:**
+- All JSON keys are **camelCase** (e.g., `createdAt`, `screenName`, `isRetweet`, `retweetedBy`, `profileImageUrl`)
+- `quotedTweet` is **omitted** (not `null`) when absent
+- `retweetedBy` is explicitly `null` when not a retweet
+- User profile uses short keys: `followers`, `following`, `tweets`, `likes` (not `followers_count`)
+- All errors go to stderr with `Error: ...` prefix and exit code 1
 
 ## Python Source Structure (reference)
 
@@ -76,7 +151,7 @@ twitter_cli/
 └── models.py           # Tweet, User, UserProfile dataclasses
 ```
 
-## Features to Port
+## Features (implemented)
 
 ### Read commands
 - `feed` — Home timeline (For You / Following), with optional scoring filter
@@ -93,43 +168,31 @@ twitter_cli/
 - `post` — Create new tweets and replies
 - `delete` — Remove own tweets
 - `like` / `unlike` — Manage likes
-- `retweet` / `unretweet` — Manage retweets
+- `rt` / `unrt` — Manage retweets
 - `favorite` / `unfavorite` — Manage bookmarks
 
 ### Cross-cutting
-- JSON output mode (`--json` flag)
+- JSON output mode (`--json` flag) — used by TUI and for scripting
+- Cursor-based pagination (`--cursor` flag) — used by TUI for incremental loading
 - Configurable fetch counts (`--max` flag)
 - Score-based filtering with configurable weights
-- Rate limiting with exponential backoff
-- Cookie authentication (env vars, later browser extraction)
+- Cookie authentication via environment variables
+- TOML configuration file (`~/.zig-twitter/config.toml`)
+- File I/O (`--input` for loading tweets from JSON files)
+- User-friendly error messages for auth failures, rate limits, API errors
 
-## Implementation Phases
+### TUI features
+- Interactive tweet list with keyboard navigation
+- Tweet detail view with write actions (like, retweet, bookmark)
+- User profile view with post navigation
+- Search with inline input dialog
+- Cursor-based pagination ("load more" with `m` key)
+- 10 themes (2 built-in + 8 GPUI JSON files), cycled with `T`, persisted in `~/.zig-twitter/prefs.json`
+- Terminal theme detection (light/dark) for sensible initial theme
 
-### Phase 1: Foundation
-1. **models.zig** — Tweet, User, UserProfile structs
-2. **constants.zig** — API URLs, default headers, GraphQL query IDs
-3. **config.zig** — Config struct with defaults (fetch count, filter weights, rate limits)
-4. **serialization.zig** — JSON encode/decode for Tweet and User
+## Implementation status
 
-### Phase 2: Core Client
-5. **auth.zig** — Read `TWITTER_AUTH_TOKEN` and `TWITTER_CT0` from environment
-6. **client.zig** — TwitterClient with authenticated HTTP requests, GraphQL query execution, response parsing, pagination with cursors, rate-limit retry logic
-
-### Phase 3: Business Logic
-7. **filter.zig** — Engagement scoring formula, topN/score/all modes
-8. **formatter.zig** — Terminal table output, tweet detail, user profile display
-
-### Phase 4: CLI
-9. **main.zig** — Argument parsing and command dispatch (feed, favorites, search, user, tweet, list, post, delete, like, retweet, bookmark, followers, following)
-
-### Phase 5: Polish
-10. **JSON output mode** — `--json` flag for scripting
-11. **File I/O** — `--input` / `--output` for tweet JSON files
-12. **Error handling** — User-friendly error messages for auth failures, rate limits, API errors
-
-## What to do next
-
-Start with Phase 1. Build models and serialization first with comprehensive tests, then layer up through the phases.
+All five original phases are complete. The project is in active development for polish and TUI enhancements.
 
 # CORE DEVELOPMENT PRINCIPLES
 
@@ -163,11 +226,12 @@ Start with Phase 1. Build models and serialization first with comprehensive test
 # COMMIT DISCIPLINE
 
 - Only commit when:
-  1. ALL tests are passing
+  1. ALL tests are passing (`zig build test` for Zig, `bunx @biomejs/biome check` for TUI)
   2. ALL compiler/linter warnings have been resolved
   3. The change represents a single logical unit of work
   4. Commit messages clearly state whether the commit contains structural or behavioral changes
 - Use small, frequent commits rather than large, infrequent ones
+- For cross-layer changes (Zig + TUI), prefer splitting into separate commits per layer when the changes are independent
 
 # CONVENTIONAL COMMITS
 
@@ -187,7 +251,9 @@ Start with Phase 1. Build models and serialization first with comprehensive test
   - `refactor: extract HTTP request helper from client`
   - `test(filter): add engagement scoring tests`
   - `feat(cli): add search command with product tabs`
-- Include scope when relevant (e.g., `client`, `auth`, `filter`, `models`, `formatter`, `cli`)
+  - `feat(tui): add user profile view`
+  - `fix(tui): restore terminal state on exit`
+- Scopes: `client`, `auth`, `filter`, `models`, `formatter`, `cli`, `tui`, `config`, `serialization`
 - Keep descriptions concise but descriptive
 
 # CODE QUALITY STANDARDS
@@ -238,6 +304,20 @@ Always run all tests (except intentionally long-running ones) each time you make
 - Follow Zig's naming conventions: snake_case for functions and variables, PascalCase for types.
 - Keep functions small and focused on a single responsibility; explicit is better than implicit.
 
+# TUI-specific
+
+- The TUI is a **separate TypeScript/Bun sub-project** in `tui/`. It is NOT a Zig TUI.
+- Uses `@opentui/solid` (OpenTUI) for terminal rendering with SolidJS reactive primitives.
+- Run with `bun --hot src/index.tsx` (or `task run:tui`).
+- **Always use `bunx` (not `npx`)** for running TUI dev tools (biome, etc.).
+- Lint/format with `bunx @biomejs/biome check src/` before committing TUI changes.
+- The TUI communicates with the Zig CLI exclusively via subprocess spawning (`Bun.spawn`), passing `--json` flags and parsing stdout. It never calls Zig code directly.
+- The Zig binary path relative to the TUI is `../../zig-out/bin/zig-twitter`. Build the CLI first (`zig build`) before running the TUI.
+- State management uses SolidJS `createSignal` — all reactive state lives in `state.ts`.
+- Handlers are organized by domain: `feed-handlers.ts`, `user-handlers.ts`, `action-handlers.ts`.
+- For clean terminal exit, always use `renderer.destroy()` (obtained via `useRenderer()`) — never `process.exit()`.
+- Theme files are GPUI JSON format in `tui/themes/`. Theme preference persists to `~/.zig-twitter/prefs.json`.
+
 # Taskfile (Taskfile.yml) — internal note
 
 Internal: `Taskfile.yml` exists for local developer ergonomics—use the `task` runner to execute the small set of convenience tasks.
@@ -253,11 +333,28 @@ Common tasks:
 - `task run` — builds and runs the executable
 - `task check` — runs format check and tests without modifying files
 - `task clean` — cleans the build directory
+- `task run:tui` — runs the TUI (`bun run dev` from `tui/`)
+- `task tui:install` — installs TUI npm dependencies (`bun install` from `tui/`)
 
-Recommended local TDD-aligned workflow:
+Recommended local workflow:
+
+**Zig CLI changes:**
 1. Write a single small failing test (using `@import("std").testing`) describing the desired behavior.
 2. Implement the minimal code to make that test pass.
 3. Run tests: `task test` and ensure tests are green.
 4. Run formatting: `task fmt` to format code.
 5. Build the project: `task build`.
 6. Commit only when tests pass and there are no build errors.
+
+**TUI changes:**
+1. Make changes in `tui/src/`.
+2. Run `bunx @biomejs/biome check src/` from `tui/` to lint.
+3. Test manually with `task run:tui` (requires `zig build` first).
+4. Commit only when biome passes with no errors.
+
+**Cross-layer changes (Zig + TUI):**
+1. Complete and verify Zig changes first (tests + fmt).
+2. Build the binary (`zig build`).
+3. Update TUI code, verify with biome check.
+4. Test the TUI against the new binary.
+5. Commit Zig and TUI changes separately when possible.
