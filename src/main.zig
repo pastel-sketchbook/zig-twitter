@@ -648,7 +648,15 @@ pub fn main() !void {
         else => {},
     }
 
-    dispatchCommand(cmd, gpa, stderr, stdout) catch |err| {
+    // Use an arena allocator for command execution so that all allocations
+    // made by the client (JSON parse results, extracted media/url slices,
+    // quoted tweet pointers, etc.) are freed in bulk when the command finishes.
+    // This matches the design intent documented in client.zig graphqlGet().
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    dispatchCommand(cmd, alloc, stderr, stdout) catch |err| {
         const msg = switch (err) {
             error.NetworkError => "Network error: could not connect to Twitter. Check your internet connection.",
             error.RateLimited => "Rate limited by Twitter. Please wait a few minutes and try again.",

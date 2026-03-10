@@ -1,0 +1,91 @@
+import { Show } from 'solid-js'
+import type { AppState } from '../state'
+import { formatCount } from '../utils'
+
+interface TweetDetailViewProps {
+  state: AppState
+}
+
+export function TweetDetailView(props: TweetDetailViewProps) {
+  const { state } = props
+  const theme = () => state.theme()
+  const tweet = () => state.selectedTweet()
+
+  return (
+    <Show when={state.view() === 'detail' && tweet()}>
+      <box
+        flexDirection="column"
+        width="100%"
+        flexGrow={1}
+        backgroundColor={theme().contentPanelBg}
+        paddingLeft={2}
+        paddingRight={2}
+        paddingTop={1}
+      >
+        {/* Author info */}
+        <box flexDirection="row" gap={1}>
+          <text fg={theme().responseFg}>
+            <strong>{tweet()?.authorName}</strong>
+          </text>
+          <text fg={theme().mutedFg}>@{tweet()?.authorHandle}</text>
+          <Show when={tweet()?.authorVerified}>
+            <text fg={theme().actionColor}> verified</text>
+          </Show>
+        </box>
+
+        {/* Timestamp */}
+        <box paddingTop={0}>
+          <text fg={theme().mutedFg}>{tweet()?.createdAt}</text>
+        </box>
+
+        {/* Tweet text */}
+        <box paddingTop={1} width="100%">
+          <text fg={theme().responseFg}>{tweet()?.text}</text>
+        </box>
+
+        {/* Quoted tweet */}
+        <Show when={tweet()?.quotedTweet}>
+          <box
+            flexDirection="column"
+            paddingTop={1}
+            paddingLeft={2}
+            width="100%"
+            borderStyle="rounded"
+            borderColor={theme().primaryBorder}
+          >
+            <box flexDirection="row" gap={1}>
+              <text fg={theme().responseFg}>
+                <strong>{tweet()?.quotedTweet?.authorName}</strong>
+              </text>
+              <text fg={theme().mutedFg}>@{tweet()?.quotedTweet?.authorHandle}</text>
+            </box>
+            <text fg={theme().responseFg}>{tweet()?.quotedTweet?.text}</text>
+          </box>
+        </Show>
+
+        {/* Metrics */}
+        <box flexDirection="row" paddingTop={1} gap={3}>
+          <text fg={theme().actionColor}>
+            <strong>{formatCount(tweet()?.likes)}</strong> likes
+          </text>
+          <text fg={theme().modifyColor}>
+            <strong>{formatCount(tweet()?.retweets)}</strong> retweets
+          </text>
+          <text fg={theme().mutedFg}>
+            <strong>{formatCount(tweet()?.replies)}</strong> replies
+          </text>
+          <text fg={theme().mutedFg}>
+            <strong>{formatCount(tweet()?.views)}</strong> views
+          </text>
+        </box>
+
+        {/* Retweet info */}
+        <Show when={tweet()?.isRetweet && tweet()?.retweetedBy}>
+          <box paddingTop={1}>
+            <text fg={theme().sharedBadgeFg}>Retweeted by @{tweet()?.retweetedBy}</text>
+          </box>
+        </Show>
+      </box>
+    </Show>
+  )
+}

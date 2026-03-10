@@ -31,6 +31,18 @@ tasks:
       - zig fmt --check .
       - zig build test
 
+  run:tui:
+    desc: Run the OpenTUI terminal interface
+    dir: tui
+    cmds:
+      - bun run dev
+
+  tui:install:
+    desc: Install TUI dependencies
+    dir: tui
+    cmds:
+      - bun install
+
   clean:
     desc: Clean build artifacts
     cmds:

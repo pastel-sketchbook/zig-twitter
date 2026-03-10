@@ -1,0 +1,17 @@
+{
+  "name": "zig-twitter-tui",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "bun --hot src/index.tsx",
+    "check:all": "biome check --write --unsafe ."
+  },
+  "dependencies": {
+    "@opentui/solid": "^0.1.77",
+    "solid-js": "^1.9.11"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.4.2",
+    "@types/bun": "latest"
+  }
+}
