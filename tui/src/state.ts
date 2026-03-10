@@ -34,7 +34,10 @@ export interface UserProfile {
   followersCount: number
   followingCount: number
   tweetsCount: number
+  likesCount: number
   verified: boolean
+  profileImageUrl: string
+  createdAt: string
 }
 
 export type InputMode = 'none' | 'search'

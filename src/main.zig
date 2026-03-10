@@ -163,7 +163,10 @@ pub const UserListOptions = struct {
     as_json: bool = false,
 };
 
-pub const UserOptions = struct { screen_name: []const u8 };
+pub const UserOptions = struct {
+    screen_name: []const u8,
+    as_json: bool = false,
+};
 
 pub const TweetIdOptions = struct { tweet_id: []const u8 };
 
@@ -311,13 +314,18 @@ fn parseSearch(args: []const []const u8) ParseError!Command {
 
 fn parseUser(args: []const []const u8) ParseError!Command {
     if (args.len == 0) return ParseError.MissingArgument;
-    // First non-flag arg is screen_name
+    var opts = UserOptions{ .screen_name = undefined };
+    var name_set = false;
     for (args) |a| {
-        if (!std.mem.startsWith(u8, a, "-")) {
-            return .{ .user = .{ .screen_name = a } };
+        if (std.mem.eql(u8, a, "--json")) {
+            opts.as_json = true;
+        } else if (!std.mem.startsWith(u8, a, "-")) {
+            opts.screen_name = a;
+            name_set = true;
         }
     }
-    return ParseError.MissingArgument;
+    if (!name_set) return ParseError.MissingArgument;
+    return .{ .user = opts };
 }
 
 fn parseUserPosts(args: []const []const u8) ParseError!Command {
@@ -933,6 +941,16 @@ fn runUser(gpa: Allocator, opts: UserOptions, stderr: *IoWriter, stdout: *IoWrit
     defer client.deinit();
 
     const profile = try client.fetchUser(name);
+
+    if (opts.as_json) {
+        const json_str = try serialization.userProfileToJsonString(profile, gpa);
+        defer gpa.free(json_str);
+        try stdout.writeAll(json_str);
+        try stdout.writeAll("\n");
+        try stdout.flush();
+        return;
+    }
+
     const profile_str = try formatter.formatUserProfile(profile, gpa);
     defer gpa.free(profile_str);
     try stdout.writeAll("\n");
@@ -1267,6 +1285,19 @@ test "parseArgs: user requires screen_name" {
 test "parseArgs: user with screen_name" {
     const cmd = try parseArgs(&.{ "user", "elonmusk" });
     try testing.expectEqualStrings("elonmusk", cmd.user.screen_name);
+    try testing.expect(!cmd.user.as_json);
+}
+
+test "parseArgs: user with --json flag" {
+    const cmd = try parseArgs(&.{ "user", "elonmusk", "--json" });
+    try testing.expectEqualStrings("elonmusk", cmd.user.screen_name);
+    try testing.expect(cmd.user.as_json);
+}
+
+test "parseArgs: user --json before screen_name" {
+    const cmd = try parseArgs(&.{ "user", "--json", "elonmusk" });
+    try testing.expectEqualStrings("elonmusk", cmd.user.screen_name);
+    try testing.expect(cmd.user.as_json);
 }
 
 test "parseArgs: user-posts with options" {

@@ -190,6 +190,13 @@ pub fn usersToJsonString(users: []const UserProfile, allocator: Allocator) ![]co
     return try stringifyPretty(.{ .array = arr }, allocator);
 }
 
+/// Serialize a single user profile to a pretty JSON string.
+/// Caller owns the returned memory.
+pub fn userProfileToJsonString(user: UserProfile, allocator: Allocator) ![]const u8 {
+    const value = try userProfileToJson(user, allocator);
+    return try stringifyPretty(value, allocator);
+}
+
 /// Deserialize a JSON array string into a slice of Tweets.
 /// Caller owns the returned slice; individual tweet strings reference the
 /// parsed JSON source kept alive by the arena allocator.
@@ -410,6 +417,28 @@ test "userProfileToJson round-trip" {
     try testing.expectEqualStrings("Builder", obj.get("bio").?.string);
     try testing.expectEqual(@as(i64, 5000), obj.get("followers").?.integer);
     try testing.expect(obj.get("verified").?.bool);
+}
+
+test "userProfileToJsonString produces valid JSON string" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const user = UserProfile{
+        .id = "200",
+        .name = "Test User",
+        .screen_name = "testuser",
+        .bio = "Hello world",
+        .verified = false,
+    };
+
+    const json_str = try userProfileToJsonString(user, alloc);
+    // Should contain key fields as JSON
+    try testing.expect(std.mem.indexOf(u8, json_str, "\"screenName\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json_str, "\"testuser\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json_str, "\"Hello world\"") != null);
+    // Should be a valid JSON object (starts with '{')
+    try testing.expectEqual(@as(u8, '{'), json_str[0]);
 }
 
 test "tweetsFromJsonString parses JSON array back to tweets" {

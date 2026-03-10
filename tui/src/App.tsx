@@ -5,11 +5,14 @@ import { InputDialog } from './components/InputDialog'
 import { StatusBar } from './components/StatusBar'
 import { TweetDetailView } from './components/TweetDetailView'
 import { TweetListView } from './components/TweetListView'
+import { UserProfileView } from './components/UserProfileView'
 import {
   bookmarkTweet,
   fetchBookmarks,
   fetchFeed,
   fetchSearch,
+  fetchUser,
+  fetchUserPosts,
   likeTweet,
   retweet,
   unbookmarkTweet,
@@ -34,7 +37,11 @@ function searchStatus(count: number, query: string): string {
 }
 
 function detailStatus(): string {
-  return 'Tweet detail — Esc back, l like, L unlike, r retweet, R unretweet, b bookmark, B unbookmark, q quit'
+  return 'Tweet detail — Esc back, u author profile, l like, L unlike, r retweet, R unretweet, b bookmark, B unbookmark, q quit'
+}
+
+function userStatus(name: string): string {
+  return `@${name} — Esc back, p view posts, q quit`
 }
 
 const App = () => {
@@ -106,6 +113,49 @@ const App = () => {
       state.setError(result.error ?? 'Unknown error')
       state.setView('feed')
       state.setStatus('Search failed — s retry, Esc back, q quit')
+    }
+    state.setLoading(false)
+  }
+
+  async function loadUser(screenName: string) {
+    state.setLoading(true)
+    state.setError('')
+    state.setStatus(`Loading @${screenName}...`)
+
+    const result = await fetchUser(screenName)
+
+    if (result.success && result.data) {
+      state.setUserProfile(result.data)
+      state.setView('user')
+      state.setStatus(userStatus(screenName))
+    } else {
+      state.setError(result.error ?? 'Unknown error')
+      state.setStatus(`Error loading user — Esc back, q quit`)
+    }
+    state.setLoading(false)
+  }
+
+  async function loadUserPosts(screenName: string) {
+    state.setLoading(true)
+    state.setError('')
+    state.setFeedSource('search') // reuse search source to show "user posts" context
+    state.setSearchQuery(`@${screenName}'s posts`)
+    state.setStatus(`Loading @${screenName}'s posts...`)
+
+    const result = await fetchUserPosts(screenName, 50)
+
+    if (result.success) {
+      state.setTweets(result.data)
+      state.setSelectedTweetIdx(0)
+      state.setListScrollTop(0)
+      state.setView('feed')
+      state.setStatus(
+        `${result.data.length} post${result.data.length === 1 ? '' : 's'} by @${screenName} — ↑/↓ navigate, Enter detail, Esc back, q quit`
+      )
+    } else {
+      state.setError(result.error ?? 'Unknown error')
+      state.setView('feed')
+      state.setStatus(`Error loading posts — Esc back, q quit`)
     }
     state.setLoading(false)
   }
@@ -283,6 +333,36 @@ const App = () => {
         void doAction(unbookmarkTweet, 'Unbookmarked', 'Unbookmarking')
         return
       }
+      if (sequence === 'u') {
+        const tweet = state.selectedTweet()
+        if (tweet) {
+          void loadUser(tweet.authorHandle)
+        }
+        return
+      }
+    }
+
+    if (state.view() === 'user') {
+      if (name === 'escape') {
+        // Return to the previous view (detail if we came from detail, else feed)
+        const tweet = state.selectedTweet()
+        if (tweet) {
+          state.setView('detail')
+          state.setStatus(detailStatus())
+        } else {
+          state.setView('feed')
+          state.setStatus(feedStatus(state.tweets().length))
+        }
+        state.setUserProfile(null)
+        return
+      }
+      if (sequence === 'p') {
+        const user = state.userProfile()
+        if (user) {
+          void loadUserPosts(user.screenName)
+        }
+        return
+      }
     }
   })
 
@@ -324,6 +404,7 @@ const App = () => {
       <box flexDirection="column" width="100%" flexGrow={1}>
         <TweetListView state={state} />
         <TweetDetailView state={state} />
+        <UserProfileView state={state} />
       </box>
 
       <box height={1} width="100%" backgroundColor={state.theme().bg} />

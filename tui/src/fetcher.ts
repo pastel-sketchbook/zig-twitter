@@ -133,7 +133,10 @@ function mapUserProfile(raw: RawUserProfile): UserProfile {
     followersCount: raw.followers,
     followingCount: raw.following,
     tweetsCount: raw.tweets,
+    likesCount: raw.likes,
     verified: raw.verified,
+    profileImageUrl: raw.profileImageUrl,
+    createdAt: raw.createdAt,
   }
 }
 
@@ -315,6 +318,23 @@ export async function fetchFollowing(
     return { success: true, data: raw.map(mapUserProfile) }
   } catch {
     return { success: false, data: [], error: 'Failed to parse user JSON' }
+  }
+}
+
+export async function fetchUser(screenName: string): Promise<FetchResult<UserProfile | null>> {
+  const args = ['user', screenName, '--json']
+
+  const result = await exec(args)
+
+  if (result.exitCode !== 0) {
+    return { success: false, data: null, error: extractError(result.stderr) }
+  }
+
+  try {
+    const raw: RawUserProfile = JSON.parse(result.stdout)
+    return { success: true, data: mapUserProfile(raw) }
+  } catch {
+    return { success: false, data: null, error: 'Failed to parse user JSON' }
   }
 }
 
