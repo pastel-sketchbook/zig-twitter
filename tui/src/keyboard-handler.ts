@@ -2,13 +2,14 @@ import type { Handlers } from './handlers'
 import type { AppState } from './state'
 import { bookmarkStatus, detailStatus, feedStatus, searchStatus, userPostsStatus } from './status'
 
-export function createKeyboardHandler(state: AppState, handlers: Handlers) {
+export function createKeyboardHandler(state: AppState, handlers: Handlers, quit: () => void) {
   return (key: { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean }) => {
     const { name, sequence } = key
 
     // Global force-quit: Ctrl+C always works regardless of input mode
     if (key.ctrl && name === 'c') {
-      process.exit(0)
+      quit()
+      return
     }
 
     // Input mode: route keys to input dialog
@@ -19,7 +20,8 @@ export function createKeyboardHandler(state: AppState, handlers: Handlers) {
 
     // Global keys
     if (sequence === 'q') {
-      process.exit(0)
+      quit()
+      return
     }
 
     if (sequence === 'T') {

@@ -1,4 +1,4 @@
-import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/solid'
+import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from '@opentui/solid'
 import { onMount } from 'solid-js'
 import { Header } from './components/Header'
 import { InputDialog } from './components/InputDialog'
@@ -15,10 +15,12 @@ const APP_VERSION = 'v0.1.0'
 
 const App = () => {
   const dimensions = useTerminalDimensions()
+  const renderer = useRenderer()
 
   const state = createAppState()
   const handlers = createHandlers(state)
-  const handleKey = createKeyboardHandler(state, handlers)
+  const quit = () => renderer.destroy()
+  const handleKey = createKeyboardHandler(state, handlers, quit)
 
   state.setDimensions(dimensions)
 
