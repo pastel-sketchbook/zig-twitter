@@ -539,6 +539,7 @@ fn parseWriteCmd(args: []const []const u8, comptime cmd: []const u8) ParseError!
             if (comptime std.mem.eql(u8, cmd, "unrt")) return .{ .unrt = .{ .tweet_id = a } };
             if (comptime std.mem.eql(u8, cmd, "favorite")) return .{ .favorite = .{ .tweet_id = a } };
             if (comptime std.mem.eql(u8, cmd, "unfavorite")) return .{ .unfavorite = .{ .tweet_id = a } };
+            // Invariant: cmd is always one of the 7 write commands; all are matched above at comptime.
             unreachable;
         }
     }
@@ -721,6 +722,7 @@ pub fn main() !void {
 
 fn dispatchCommand(cmd: Command, gpa: Allocator, stderr: *IoWriter, stdout: *IoWriter) !void {
     switch (cmd) {
+        // Invariant: .help and .version are handled in run() before dispatchCommand is called.
         .help, .version => unreachable,
         .feed => |opts| try runFeed(gpa, opts, stderr, stdout),
         .favorites => |opts| try runFavorites(gpa, opts, stderr, stdout),

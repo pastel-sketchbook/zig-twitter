@@ -141,7 +141,8 @@ export async function loadGpuiThemes(): Promise<NamedTheme[]> {
   let files: string[]
   try {
     files = (await readdir(themesDir)).filter((f) => f.endsWith('.json')).sort()
-  } catch {
+  } catch (_e: unknown) {
+    // Theme directory not readable; return empty list
     return results
   }
 
@@ -157,7 +158,7 @@ export async function loadGpuiThemes(): Promise<NamedTheme[]> {
           theme: mapGpuiToTheme(variant.colors, variant.mode),
         })
       }
-    } catch {
+    } catch (_e: unknown) {
       // Skip malformed theme files silently
     }
   }
@@ -196,7 +197,8 @@ export async function loadThemePref(): Promise<string | null> {
     if (!(await file.exists())) return null
     const prefs: Prefs = await file.json()
     return typeof prefs.theme === 'string' ? prefs.theme : null
-  } catch {
+  } catch (_e: unknown) {
+    // Non-readable prefs file; return no preference
     return null
   }
 }
@@ -214,13 +216,13 @@ export async function saveThemePref(themeName: string): Promise<void> {
       if (await file.exists()) {
         prefs = await file.json()
       }
-    } catch {
+    } catch (_e: unknown) {
       // Start fresh if prefs are corrupt
     }
 
     prefs.theme = themeName
     await Bun.write(path, `${JSON.stringify(prefs, null, 2)}\n`)
-  } catch {
+  } catch (_e: unknown) {
     // Non-fatal: theme still works, just won't persist
   }
 }

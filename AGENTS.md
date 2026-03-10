@@ -335,6 +335,11 @@ Common tasks:
 - `task clean` — cleans the build directory
 - `task run:tui` — runs the TUI (`bun run dev` from `tui/`)
 - `task tui:install` — installs TUI npm dependencies (`bun install` from `tui/`)
+- `task version` — shows the current version from `VERSION`
+- `task version:patch` — bumps patch version (0.1.0 -> 0.1.1)
+- `task version:minor` — bumps minor version (0.1.0 -> 0.2.0)
+- `task version:major` — bumps major version (0.1.0 -> 1.0.0)
+- `task version:tag` — creates an annotated git tag `v{VERSION}` (requires clean working tree)
 
 Recommended local workflow:
 

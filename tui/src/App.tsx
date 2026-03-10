@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from '@opentui/solid'
 import { onMount } from 'solid-js'
 import { Header } from './components/Header'
@@ -11,7 +12,17 @@ import { createKeyboardHandler } from './keyboard-handler'
 import { createAppState } from './state'
 import { loadAllThemes, resolveInitialThemeIdx } from './theme-loader'
 
-const APP_VERSION = 'v0.1.0'
+function loadVersion(): string {
+  try {
+    const versionPath = resolve(import.meta.dir, '../../VERSION')
+    const text = require('node:fs').readFileSync(versionPath, 'utf-8').trim()
+    return text ? `v${text}` : 'v0.1.0'
+  } catch (_e: unknown) {
+    return 'v0.1.0'
+  }
+}
+
+const APP_VERSION = loadVersion()
 
 const App = () => {
   const dimensions = useTerminalDimensions()
@@ -42,12 +53,17 @@ const App = () => {
       state.setCurrentThemeIdx(idx)
       const resolved = themes[idx]
       if (resolved) state.setTheme(resolved.theme)
-    } catch {
+    } catch (_e: unknown) {
       // Theme loading is non-critical; built-in default already set
     }
 
     // Load feed
-    await handlers.loadFeed()
+    try {
+      await handlers.loadFeed()
+    } catch (_e: unknown) {
+      state.setError('Failed to load feed')
+      state.setStatus('Error — R refresh, q quit')
+    }
   })
 
   return (
