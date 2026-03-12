@@ -52,6 +52,7 @@ export function createAppState() {
   // Data state
   const [tweets, setTweets] = createSignal<Tweet[]>([])
   const [selectedTweet, setSelectedTweet] = createSignal<Tweet | null>(null)
+  const [detailStack, setDetailStack] = createSignal<Tweet[]>([])
   const [userProfile, setUserProfile] = createSignal<UserProfile | null>(null)
   const [searchQuery, setSearchQuery] = createSignal('')
   const [cursor, setCursor] = createSignal<string | null>(null)
@@ -129,6 +130,8 @@ export function createAppState() {
     setTweets,
     selectedTweet,
     setSelectedTweet,
+    detailStack,
+    setDetailStack,
     userProfile,
     setUserProfile,
     searchQuery,

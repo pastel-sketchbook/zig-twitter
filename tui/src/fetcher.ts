@@ -74,6 +74,12 @@ interface RawTweet {
       screenName: string
       name: string
     }
+    metrics?: {
+      likes: number
+      retweets: number
+      replies: number
+      views: number
+    }
   }
 }
 
@@ -114,10 +120,10 @@ function mapTweet(raw: RawTweet): Tweet {
           authorName: raw.quotedTweet.author.name,
           authorHandle: raw.quotedTweet.author.screenName,
           authorVerified: false,
-          likes: 0,
-          retweets: 0,
-          replies: 0,
-          views: 0,
+          likes: raw.quotedTweet.metrics?.likes ?? 0,
+          retweets: raw.quotedTweet.metrics?.retweets ?? 0,
+          replies: raw.quotedTweet.metrics?.replies ?? 0,
+          views: raw.quotedTweet.metrics?.views ?? 0,
           createdAt: '',
           isRetweet: false,
           score: 0,

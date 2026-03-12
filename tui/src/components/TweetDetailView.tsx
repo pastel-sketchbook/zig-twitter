@@ -9,7 +9,7 @@ interface TweetDetailViewProps {
 export function TweetDetailView(props: TweetDetailViewProps) {
   const { state } = props
   const theme = () => state.theme()
-  const tweet = () => state.tweets()[state.selectedTweetIdx()] ?? null
+  const tweet = () => state.selectedTweet() ?? state.tweets()[state.selectedTweetIdx()] ?? null
 
   return (
     <Show when={state.view() !== 'user' && tweet()}>
@@ -60,6 +60,12 @@ export function TweetDetailView(props: TweetDetailViewProps) {
               <text fg={theme().mutedFg}>@{tweet()?.quotedTweet?.authorHandle}</text>
             </box>
             <text fg={theme().responseFg}>{tweet()?.quotedTweet?.text}</text>
+            <text fg={theme().mutedFg}>
+              {formatCount(tweet()?.quotedTweet?.likes)} likes{' '}
+              {formatCount(tweet()?.quotedTweet?.retweets)} RT{' '}
+              {formatCount(tweet()?.quotedTweet?.replies)} replies{' '}
+              {formatCount(tweet()?.quotedTweet?.views)} views
+            </text>
           </box>
         </Show>
 

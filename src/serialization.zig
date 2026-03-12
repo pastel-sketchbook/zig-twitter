@@ -79,7 +79,7 @@ pub fn tweetToJson(tweet: Tweet, allocator: Allocator) !json.Value {
     }
     try obj.put("urls", .{ .array = urls_arr });
 
-    // Quoted tweet (simplified, matching Python behavior)
+    // Quoted tweet (includes metrics for TUI detail view)
     if (tweet.quoted_tweet) |qt| {
         var qt_obj = json.ObjectMap.init(allocator);
         try qt_obj.put("id", .{ .string = qt.id });
@@ -88,6 +88,12 @@ pub fn tweetToJson(tweet: Tweet, allocator: Allocator) !json.Value {
         try qt_author.put("screenName", .{ .string = qt.author.screen_name });
         try qt_author.put("name", .{ .string = qt.author.name });
         try qt_obj.put("author", .{ .object = qt_author });
+        var qt_metrics = json.ObjectMap.init(allocator);
+        try qt_metrics.put("likes", .{ .integer = @intCast(qt.metrics.likes) });
+        try qt_metrics.put("retweets", .{ .integer = @intCast(qt.metrics.retweets) });
+        try qt_metrics.put("replies", .{ .integer = @intCast(qt.metrics.replies) });
+        try qt_metrics.put("views", .{ .integer = @intCast(qt.metrics.views) });
+        try qt_obj.put("metrics", .{ .object = qt_metrics });
         try obj.put("quotedTweet", .{ .object = qt_obj });
     }
 

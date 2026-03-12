@@ -149,9 +149,27 @@ function handleDetailView(
   const { name, sequence } = key
 
   if (name === 'escape') {
-    state.setView('feed')
-    state.setSelectedTweet(null)
-    state.setStatus(currentFeedStatus(state))
+    const stack = state.detailStack()
+    if (stack.length > 0) {
+      const parent = stack[stack.length - 1]
+      if (!parent) return
+      state.setDetailStack(stack.slice(0, -1))
+      state.setSelectedTweet(parent)
+      state.setStatus(detailStatus())
+    } else {
+      state.setView('feed')
+      state.setSelectedTweet(null)
+      state.setStatus(currentFeedStatus(state))
+    }
+    return
+  }
+  if (sequence === 'Q') {
+    const tweet = state.selectedTweet()
+    if (tweet?.quotedTweet) {
+      state.setDetailStack([...state.detailStack(), tweet])
+      state.setSelectedTweet(tweet.quotedTweet)
+      state.setStatus(detailStatus())
+    }
     return
   }
   if (sequence === 'l') {

@@ -21,7 +21,7 @@ export function userPostsStatus(count: number, screenName: string, hasMore = fal
 }
 
 export function detailStatus(): string {
-  return 'Tweet detail — Esc back, u author profile, l like, L unlike, r retweet, R unretweet, b bookmark, B unbookmark, q quit'
+  return 'Tweet detail — Esc back, u author, Q quoted, l like, L unlike, r RT, R unRT, b bookmark, B unbookmark, q quit'
 }
 
 export function userStatus(name: string): string {
