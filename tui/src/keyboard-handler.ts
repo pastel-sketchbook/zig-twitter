@@ -84,6 +84,12 @@ function handleFeedView(
   const { name, sequence } = key
   const tweets = state.tweets()
 
+  // Tab toggles active pane
+  if (name === 'tab') {
+    state.setActivePane(state.activePane() === 'left' ? 'right' : 'left')
+    return
+  }
+
   // Esc returns to timeline from bookmarks/search
   if (name === 'escape' && state.feedSource() !== 'timeline') {
     void handlers.loadFeed()
@@ -91,16 +97,26 @@ function handleFeedView(
   }
 
   if (name === 'up' || sequence === 'k') {
+    if (state.activePane() === 'right') {
+      state.setDetailScrollTop(Math.max(0, state.detailScrollTop() - 1))
+      return
+    }
     const newIdx = Math.max(0, state.selectedTweetIdx() - 1)
     state.setSelectedTweetIdx(newIdx)
     state.setDetailReplies([])
+    state.setDetailScrollTop(0)
     scrollToCenter(newIdx, state)
     return
   }
   if (name === 'down' || sequence === 'j') {
+    if (state.activePane() === 'right') {
+      state.setDetailScrollTop(state.detailScrollTop() + 1)
+      return
+    }
     const newIdx = Math.min(tweets.length - 1, state.selectedTweetIdx() + 1)
     state.setSelectedTweetIdx(newIdx)
     state.setDetailReplies([])
+    state.setDetailScrollTop(0)
     scrollToCenter(newIdx, state)
     return
   }

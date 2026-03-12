@@ -49,6 +49,7 @@ export interface DetailStackEntry {
 
 export type InputMode = 'none' | 'search'
 export type FeedSource = 'timeline' | 'bookmarks' | 'search' | 'user-posts'
+export type ActivePane = 'left' | 'right'
 
 export function createAppState() {
   // View state
@@ -68,6 +69,9 @@ export function createAppState() {
 
   // Selection state
   const [selectedTweetIdx, setSelectedTweetIdx] = createSignal(0)
+
+  // Pane focus state
+  const [activePane, setActivePane] = createSignal<ActivePane>('left')
 
   // Scroll position state
   const [listScrollTop, setListScrollTop] = createSignal(0)
@@ -154,6 +158,10 @@ export function createAppState() {
     // Selection state
     selectedTweetIdx,
     setSelectedTweetIdx,
+
+    // Pane focus state
+    activePane,
+    setActivePane,
 
     // Scroll position state
     listScrollTop,

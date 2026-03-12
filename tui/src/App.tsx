@@ -79,7 +79,13 @@ const App = () => {
 
       <box flexDirection="row" width="100%" flexGrow={1}>
         {/* Left pane — tweet list (60%) */}
-        <box flexDirection="column" width="60%" height="100%">
+        <box
+          flexDirection="column"
+          width="60%"
+          height="100%"
+          borderStyle={state.activePane() === 'left' ? 'rounded' : undefined}
+          borderColor={state.activePane() === 'left' ? state.theme().actionColor : undefined}
+        >
           <TweetListView state={state} />
         </box>
 
@@ -87,7 +93,13 @@ const App = () => {
         <box width={1} height="100%" backgroundColor={state.theme().primaryBorder} />
 
         {/* Right pane — detail or profile (40%) */}
-        <box flexDirection="column" width="40%" height="100%">
+        <box
+          flexDirection="column"
+          width="40%"
+          height="100%"
+          borderStyle={state.activePane() === 'right' ? 'rounded' : undefined}
+          borderColor={state.activePane() === 'right' ? state.theme().actionColor : undefined}
+        >
           <TweetDetailView state={state} />
           <UserProfileView state={state} />
         </box>
