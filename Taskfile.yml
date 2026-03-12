@@ -47,6 +47,12 @@ tasks:
     cmds:
       - bun install
 
+  install:
+    desc: Build and copy binary to ~/bin/
+    deps: [build]
+    cmds:
+      - cp zig-out/bin/zig-twitter ~/bin/
+
   clean:
     desc: Clean build artifacts
     cmds:
