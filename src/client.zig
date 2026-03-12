@@ -174,20 +174,19 @@ pub fn percentEncode(allocator: Allocator, input: []const u8) ![]const u8 {
 /// E.g. `{"key1":true,"key2":false,...}`
 /// Caller owns the returned memory.
 pub fn featuresToJson(allocator: Allocator, features: []const constants.FeatureFlag) ![]const u8 {
+    // Only include true-valued features in the URL to keep it short.
+    // Twitter's API defaults missing features to false.
     var buf: std.ArrayListUnmanaged(u8) = .{};
     errdefer buf.deinit(allocator);
     try buf.append(allocator, '{');
-    for (features, 0..) |f, i| {
-        if (i > 0) try buf.append(allocator, ',');
+    var first = true;
+    for (features) |f| {
+        if (!f.value) continue;
+        if (!first) try buf.append(allocator, ',');
+        first = false;
         try buf.append(allocator, '"');
         try buf.appendSlice(allocator, f.key);
-        try buf.append(allocator, '"');
-        try buf.append(allocator, ':');
-        if (f.value) {
-            try buf.appendSlice(allocator, "true");
-        } else {
-            try buf.appendSlice(allocator, "false");
-        }
+        try buf.appendSlice(allocator, "\":true");
     }
     try buf.append(allocator, '}');
     return buf.toOwnedSlice(allocator);
@@ -691,12 +690,18 @@ pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: Htt
     try headers.append(allocator, .{ .name = "X-Twitter-Client-Language", .value = "en" });
     try headers.append(allocator, .{ .name = "User-Agent", .value = constants.user_agent });
     try headers.append(allocator, .{ .name = "Origin", .value = "https://x.com" });
-    try headers.append(allocator, .{ .name = "Referer", .value = "https://x.com" });
+    try headers.append(allocator, .{ .name = "Referer", .value = "https://x.com/" });
     try headers.append(allocator, .{ .name = "Accept", .value = "*/*" });
     try headers.append(allocator, .{ .name = "Accept-Language", .value = "en-US,en;q=0.9" });
     try headers.append(allocator, .{ .name = "sec-ch-ua", .value = constants.sec_ch_ua });
     try headers.append(allocator, .{ .name = "sec-ch-ua-mobile", .value = constants.sec_ch_ua_mobile });
     try headers.append(allocator, .{ .name = "sec-ch-ua-platform", .value = constants.sec_ch_ua_platform });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-arch", .value = constants.sec_ch_ua_arch });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-bitness", .value = constants.sec_ch_ua_bitness });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-full-version", .value = constants.sec_ch_ua_full_version });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-full-version-list", .value = constants.sec_ch_ua_full_version_list });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-model", .value = constants.sec_ch_ua_model });
+    try headers.append(allocator, .{ .name = "sec-ch-ua-platform-version", .value = constants.sec_ch_ua_platform_version });
     try headers.append(allocator, .{ .name = "Sec-Fetch-Dest", .value = "empty" });
     try headers.append(allocator, .{ .name = "Sec-Fetch-Mode", .value = "cors" });
     try headers.append(allocator, .{ .name = "Sec-Fetch-Site", .value = "same-origin" });
@@ -833,7 +838,7 @@ pub const TwitterClient = struct {
         for (0..self.max_retries + 1) |attempt| {
             // Build a writer to capture the response body
             var response_buf: std.Io.Writer.Allocating = .init(self.allocator);
-            errdefer response_buf.deinit();
+            defer response_buf.deinit();
 
             const result = self.http_client.fetch(.{
                 .location = .{ .url = url },
@@ -859,7 +864,6 @@ pub const TwitterClient = struct {
 
             // Rate limited at HTTP level
             if (result.status == .too_many_requests) {
-                response_buf.deinit();
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
                     std.Thread.sleep(delay * std.time.ns_per_ms);
@@ -870,7 +874,6 @@ pub const TwitterClient = struct {
 
             // Other HTTP errors
             if (@intFromEnum(result.status) >= 400) {
-                response_buf.deinit();
                 return switch (result.status) {
                     .unauthorized, .forbidden => error.Unauthorized,
                     .not_found => error.NotFound,
@@ -880,15 +883,14 @@ pub const TwitterClient = struct {
 
             // Extract the response body
             const body = response_buf.toOwnedSlice() catch {
-                response_buf.deinit();
                 return error.NetworkError;
             };
             errdefer self.allocator.free(body);
 
             // Check for JSON-level rate limit error (code 88)
             if (self.checkJsonRateLimit(body)) {
-                self.allocator.free(body);
                 if (attempt < self.max_retries) {
+                    self.allocator.free(body);
                     const delay = self.retryDelay(attempt);
                     std.Thread.sleep(delay * std.time.ns_per_ms);
                     continue;
@@ -1717,14 +1719,14 @@ test "percentEncode with empty string" {
     try testing.expectEqualStrings("", result);
 }
 
-test "featuresToJson produces compact JSON" {
+test "featuresToJson produces compact JSON with only true values" {
     const features = [_]constants.FeatureFlag{
         .{ .key = "feature_a", .value = true },
         .{ .key = "feature_b", .value = false },
     };
     const result = try featuresToJson(testing.allocator, &features);
     defer testing.allocator.free(result);
-    try testing.expectEqualStrings("{\"feature_a\":true,\"feature_b\":false}", result);
+    try testing.expectEqualStrings("{\"feature_a\":true}", result);
 }
 
 test "featuresToJson with empty features" {
@@ -1742,7 +1744,7 @@ test "featuresToJson with default features produces non-empty JSON" {
     try testing.expect(result[0] == '{');
     try testing.expect(result[result.len - 1] == '}');
     // Should contain a known feature
-    try testing.expect(std.mem.indexOf(u8, result, "rweb_video_screen_enabled") != null);
+    try testing.expect(std.mem.indexOf(u8, result, "responsive_web_graphql_exclude_directive_enabled") != null);
 }
 
 test "jsonToCompact produces compact output" {
