@@ -5,7 +5,7 @@ function moreHint(hasMore: boolean): string {
 }
 
 export function feedStatus(count: number, hasMore = false): string {
-  return `${count} tweet${count === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail, f feed type, B bookmarks, s search, R refresh${moreHint(hasMore)}, T theme, q quit`
+  return `${count} tweet${count === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail, f feed type, B bookmarks, R refresh${moreHint(hasMore)}, T theme, q quit`
 }
 
 export function bookmarkStatus(count: number, hasMore = false): string {
@@ -13,7 +13,7 @@ export function bookmarkStatus(count: number, hasMore = false): string {
 }
 
 export function searchStatus(count: number, query: string, hasMore = false): string {
-  return `${count} result${count === 1 ? '' : 's'} for "${query}" — ↑/↓ navigate, Enter detail, Esc back, s new search${moreHint(hasMore)}, q quit`
+  return `${count} result${count === 1 ? '' : 's'} for "${query}" — ↑/↓ navigate, Enter detail, Esc back${moreHint(hasMore)}, q quit`
 }
 
 export function userPostsStatus(count: number, screenName: string, hasMore = false): string {

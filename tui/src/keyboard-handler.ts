@@ -93,22 +93,13 @@ function handleFeedView(
   if (name === 'up' || sequence === 'k') {
     const newIdx = Math.max(0, state.selectedTweetIdx() - 1)
     state.setSelectedTweetIdx(newIdx)
-    const rowHeight = 3
-    const currentScroll = state.listScrollTop()
-    if (newIdx * rowHeight < currentScroll) {
-      state.setListScrollTop(newIdx * rowHeight)
-    }
+    scrollToCenter(newIdx, state)
     return
   }
   if (name === 'down' || sequence === 'j') {
     const newIdx = Math.min(tweets.length - 1, state.selectedTweetIdx() + 1)
     state.setSelectedTweetIdx(newIdx)
-    const rowHeight = 3
-    const currentScroll = state.listScrollTop()
-    const visibleHeight = state.dimensions().height - 5
-    if ((newIdx + 1) * rowHeight > currentScroll + visibleHeight) {
-      state.setListScrollTop((newIdx + 1) * rowHeight - visibleHeight)
-    }
+    scrollToCenter(newIdx, state)
     return
   }
   if (name === 'return') {
@@ -135,13 +126,14 @@ function handleFeedView(
     void handlers.loadBookmarks()
     return
   }
-  if (sequence === 's') {
-    state.setInputMode('search')
-    state.setInputValue('')
-    state.setInputPrompt('Search Twitter:')
-    state.setStatus('Type search query — Enter search, Esc cancel')
-    return
-  }
+  // Search disabled — requires X-Client-Transaction-Id protocol (not yet implemented)
+  // if (sequence === 's') {
+  //   state.setInputMode('search')
+  //   state.setInputValue('')
+  //   state.setInputPrompt('Search Twitter:')
+  //   state.setStatus('Type search query — Enter search, Esc cancel')
+  //   return
+  // }
   if (sequence === 'm') {
     if (state.cursor()) {
       void handlers.loadMore()
@@ -237,4 +229,13 @@ function currentFeedStatus(state: AppState): string {
     return userPostsStatus(count, state.userPostsTarget(), hasMore)
   }
   return feedStatus(count, hasMore)
+}
+
+/// Scroll so the focused row stays at or above the vertical midpoint.
+function scrollToCenter(idx: number, state: AppState) {
+  const rowHeight = 3
+  const visibleHeight = state.dimensions().height - 5
+  const mid = Math.floor(visibleHeight / 2)
+  const targetScroll = Math.max(0, idx * rowHeight - mid)
+  state.setListScrollTop(targetScroll)
 }

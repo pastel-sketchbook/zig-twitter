@@ -9,10 +9,10 @@ interface TweetDetailViewProps {
 export function TweetDetailView(props: TweetDetailViewProps) {
   const { state } = props
   const theme = () => state.theme()
-  const tweet = () => state.selectedTweet()
+  const tweet = () => state.tweets()[state.selectedTweetIdx()] ?? null
 
   return (
-    <Show when={state.view() === 'detail' && tweet()}>
+    <Show when={state.view() !== 'user' && tweet()}>
       <box
         flexDirection="column"
         width="100%"

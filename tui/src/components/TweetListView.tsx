@@ -73,47 +73,45 @@ export function TweetListView(props: TweetListViewProps) {
   })
 
   return (
-    <Show when={state.view() === 'feed'}>
-      <box flexDirection="column" width="100%" flexGrow={1} backgroundColor={theme().responseBg}>
-        <Show when={state.loading()}>
-          <box paddingLeft={2} paddingTop={1}>
-            <text fg={theme().mutedFg}>Loading tweets...</text>
+    <box flexDirection="column" width="100%" flexGrow={1} backgroundColor={theme().responseBg}>
+      <Show when={state.loading()}>
+        <box paddingLeft={2} paddingTop={1}>
+          <text fg={theme().mutedFg}>Loading tweets...</text>
+        </box>
+      </Show>
+      <Show when={state.error() !== ''}>
+        <box paddingLeft={2} paddingTop={1}>
+          <text fg={theme().dangerColor}>{state.error()}</text>
+        </box>
+      </Show>
+      <Show when={!state.loading() && state.error() === '' && state.tweets().length === 0}>
+        <box paddingLeft={2} paddingTop={1}>
+          <text fg={theme().mutedFg}>No tweets to display</text>
+        </box>
+      </Show>
+      <Show when={!state.loading() && state.tweets().length > 0}>
+        <scrollbox
+          height="100%"
+          scrollY={true}
+          verticalScrollbarOptions={{ visible: false }}
+          ref={(el: ScrollBoxRenderable) => {
+            scrollboxRef = el
+          }}
+        >
+          <box flexDirection="column" width="100%">
+            <For each={state.tweets()}>
+              {(tweet, idx) => (
+                <TweetRow
+                  tweet={tweet}
+                  idx={idx()}
+                  selected={idx() === state.selectedTweetIdx()}
+                  state={state}
+                />
+              )}
+            </For>
           </box>
-        </Show>
-        <Show when={state.error() !== ''}>
-          <box paddingLeft={2} paddingTop={1}>
-            <text fg={theme().dangerColor}>{state.error()}</text>
-          </box>
-        </Show>
-        <Show when={!state.loading() && state.error() === '' && state.tweets().length === 0}>
-          <box paddingLeft={2} paddingTop={1}>
-            <text fg={theme().mutedFg}>No tweets to display</text>
-          </box>
-        </Show>
-        <Show when={!state.loading() && state.tweets().length > 0}>
-          <scrollbox
-            height="100%"
-            scrollY={true}
-            verticalScrollbarOptions={{ visible: false }}
-            ref={(el: ScrollBoxRenderable) => {
-              scrollboxRef = el
-            }}
-          >
-            <box flexDirection="column" width="100%">
-              <For each={state.tweets()}>
-                {(tweet, idx) => (
-                  <TweetRow
-                    tweet={tweet}
-                    idx={idx()}
-                    selected={idx() === state.selectedTweetIdx()}
-                    state={state}
-                  />
-                )}
-              </For>
-            </box>
-          </scrollbox>
-        </Show>
-      </box>
-    </Show>
+        </scrollbox>
+      </Show>
+    </box>
   )
 }

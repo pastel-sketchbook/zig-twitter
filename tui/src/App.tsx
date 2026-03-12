@@ -77,10 +77,20 @@ const App = () => {
 
       <box height={1} width="100%" backgroundColor={state.theme().responseBg} />
 
-      <box flexDirection="column" width="100%" flexGrow={1}>
-        <TweetListView state={state} />
-        <TweetDetailView state={state} />
-        <UserProfileView state={state} />
+      <box flexDirection="row" width="100%" flexGrow={1}>
+        {/* Left pane — tweet list (60%) */}
+        <box flexDirection="column" width="60%" height="100%">
+          <TweetListView state={state} />
+        </box>
+
+        {/* Separator */}
+        <box width={1} height="100%" backgroundColor={state.theme().primaryBorder} />
+
+        {/* Right pane — detail or profile (40%) */}
+        <box flexDirection="column" width="40%" height="100%">
+          <TweetDetailView state={state} />
+          <UserProfileView state={state} />
+        </box>
       </box>
 
       <box height={1} width="100%" backgroundColor={state.theme().bg} />
