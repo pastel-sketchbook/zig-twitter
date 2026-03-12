@@ -40,6 +40,13 @@ export interface UserProfile {
   createdAt: string
 }
 
+export interface DetailStackEntry {
+  tweet: Tweet
+  tweets: Tweet[]
+  selectedIdx: number
+  scrollTop: number
+}
+
 export type InputMode = 'none' | 'search'
 export type FeedSource = 'timeline' | 'bookmarks' | 'search' | 'user-posts'
 
@@ -52,7 +59,7 @@ export function createAppState() {
   // Data state
   const [tweets, setTweets] = createSignal<Tweet[]>([])
   const [selectedTweet, setSelectedTweet] = createSignal<Tweet | null>(null)
-  const [detailStack, setDetailStack] = createSignal<Tweet[]>([])
+  const [detailStack, setDetailStack] = createSignal<DetailStackEntry[]>([])
   const [userProfile, setUserProfile] = createSignal<UserProfile | null>(null)
   const [searchQuery, setSearchQuery] = createSignal('')
   const [cursor, setCursor] = createSignal<string | null>(null)

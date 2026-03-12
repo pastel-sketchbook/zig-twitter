@@ -1,6 +1,12 @@
-import { fetchBookmarks, fetchFeed, fetchSearch, fetchUserPosts } from '../fetcher'
+import {
+  fetchBookmarks,
+  fetchFeed,
+  fetchSearch,
+  fetchTweetDetail,
+  fetchUserPosts,
+} from '../fetcher'
 import type { AppState } from '../state'
-import { bookmarkStatus, feedStatus, searchStatus, userPostsStatus } from '../status'
+import { bookmarkStatus, detailStatus, feedStatus, searchStatus, userPostsStatus } from '../status'
 
 export function createFeedHandlers(state: AppState) {
   async function loadFeed() {
@@ -120,5 +126,34 @@ export function createFeedHandlers(state: AppState) {
     state.setLoading(false)
   }
 
-  return { loadFeed, loadBookmarks, loadSearch, loadMore }
+  async function loadQuotedTweet(tweetId: string) {
+    const currentTweet = state.selectedTweet()
+    if (!currentTweet) return
+
+    state.setLoading(true)
+    state.setStatus('Loading quoted tweet...')
+
+    const result = await fetchTweetDetail(tweetId)
+
+    if (result.success && result.data.length > 0) {
+      const quoted = result.data[0]
+      if (!quoted) return
+      state.setDetailStack([
+        ...state.detailStack(),
+        {
+          tweet: currentTweet,
+          tweets: state.tweets(),
+          selectedIdx: state.selectedTweetIdx(),
+          scrollTop: state.listScrollTop(),
+        },
+      ])
+      state.setSelectedTweet(quoted)
+      state.setStatus(detailStatus())
+    } else {
+      state.setSuccessStatus(result.error ?? 'Could not load quoted tweet')
+    }
+    state.setLoading(false)
+  }
+
+  return { loadFeed, loadBookmarks, loadSearch, loadMore, loadQuotedTweet }
 }

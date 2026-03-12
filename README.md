@@ -41,9 +41,9 @@ The project has two interfaces that share the same backend:
 │          │  CLI     │  TUI     │                 │
 │          │  (Zig)   │  (Bun)   │                 │
 │          └────┬─────┴────┬─────┘                 │
-│               │          │ shells out             │
-│               │          │ with --json            │
-│               ▼          ▼                        │
+│               │          │ shells out            │
+│               │          │ with --json           │
+│               ▼          ▼                       │
 │       ┌─────────────────────────┐                │
 │       │  zig-twitter binary     │                │
 │       │  (zig-out/bin/zig-twitter)               │
