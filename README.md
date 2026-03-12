@@ -2,8 +2,6 @@
 
 A terminal-first Twitter/X client written in Zig, with an optional rich TUI powered by OpenTUI. No API keys required — uses cookie-based authentication.
 
-Ported from [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) (Python).
-
 ## Features
 
 ### Read commands
@@ -204,6 +202,14 @@ bookmarks = 2.0
 ```
 
 Theme preference is stored in `~/.zig-twitter/prefs.json` (auto-managed by the TUI).
+
+## Acknowledgements
+
+This project is a Zig port of [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli), a Python-based Twitter CLI built with Click, Rich, requests/curl_cffi, and browser-cookie3. The original project provided the foundational design: cookie-based authentication, GraphQL API interaction, tweet scoring/filtering, and the overall module structure (`client`, `auth`, `models`, `formatter`, `filter`, `serialization`, `constants`, `config`).
+
+The Zig port mirrors the Python module layout 1:1 for traceability, replacing each Python dependency with a Zig standard library equivalent or a custom implementation. The interactive TUI layer (OpenTUI + SolidJS) and the `--json` subprocess architecture are additions that do not exist in the upstream Python project.
+
+See [docs/rationale/0002_tech_stack.md](docs/rationale/0002_tech_stack.md) for the full technology stack rationale, including the Python-to-Zig component mapping.
 
 ## License
 
