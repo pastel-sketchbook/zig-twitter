@@ -78,10 +78,10 @@ const App = () => {
       <box height={1} width="100%" backgroundColor={state.theme().responseBg} />
 
       <box flexDirection="row" width="100%" flexGrow={1}>
-        {/* Left pane — tweet list (60%) */}
+        {/* Left pane — tweet list */}
         <box
           flexDirection="column"
-          width="60%"
+          width={state.activePane() === 'left' ? '60%' : '40%'}
           height="100%"
           borderStyle={state.activePane() === 'left' ? 'rounded' : undefined}
           borderColor={state.activePane() === 'left' ? state.theme().actionColor : undefined}
@@ -92,10 +92,10 @@ const App = () => {
         {/* Separator */}
         <box width={1} height="100%" backgroundColor={state.theme().primaryBorder} />
 
-        {/* Right pane — detail or profile (40%) */}
+        {/* Right pane — detail or profile */}
         <box
           flexDirection="column"
-          width="40%"
+          width={state.activePane() === 'right' ? '60%' : '40%'}
           height="100%"
           borderStyle={state.activePane() === 'right' ? 'rounded' : undefined}
           borderColor={state.activePane() === 'right' ? state.theme().actionColor : undefined}
