@@ -1,4 +1,4 @@
-import { Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import type { AppState } from '../state'
 import { formatCount } from '../utils'
 
@@ -89,6 +89,32 @@ export function TweetDetailView(props: TweetDetailViewProps) {
         <Show when={tweet()?.isRetweet && tweet()?.retweetedBy}>
           <box paddingTop={1}>
             <text fg={theme().sharedBadgeFg}>Retweeted by @{tweet()?.retweetedBy}</text>
+          </box>
+        </Show>
+
+        {/* Replies (lazy-loaded with r key) */}
+        <Show when={state.detailReplies().length > 0}>
+          <box flexDirection="column" paddingTop={1}>
+            <text fg={theme().mutedFg}>
+              <strong>— {state.detailReplies().length} replies —</strong>
+            </text>
+            <For each={state.detailReplies()}>
+              {(reply) => (
+                <box flexDirection="column" paddingTop={1} paddingLeft={1}>
+                  <box flexDirection="row" gap={1}>
+                    <text fg={theme().responseFg}>
+                      <strong>{reply.authorName}</strong>
+                    </text>
+                    <text fg={theme().mutedFg}>@{reply.authorHandle}</text>
+                  </box>
+                  <text fg={theme().responseFg}>{reply.text}</text>
+                  <text fg={theme().mutedFg}>
+                    {formatCount(reply.likes)} likes {formatCount(reply.retweets)} RT{'  '}
+                    {formatCount(reply.replies)} replies
+                  </text>
+                </box>
+              )}
+            </For>
           </box>
         </Show>
       </box>

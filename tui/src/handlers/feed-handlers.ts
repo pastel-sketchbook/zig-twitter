@@ -155,5 +155,23 @@ export function createFeedHandlers(state: AppState) {
     state.setLoading(false)
   }
 
-  return { loadFeed, loadBookmarks, loadSearch, loadMore, loadQuotedTweet }
+  async function loadReplies() {
+    const tweet = state.tweets()[state.selectedTweetIdx()]
+    if (!tweet) return
+
+    state.setDetailReplies([])
+    state.setStatus('Loading replies...')
+
+    const result = await fetchTweetDetail(tweet.id)
+
+    if (result.success) {
+      const replies = result.data.slice(1)
+      state.setDetailReplies(replies)
+      state.setSuccessStatus(`${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}`)
+    } else {
+      state.setSuccessStatus(result.error ?? 'Could not load replies')
+    }
+  }
+
+  return { loadFeed, loadBookmarks, loadSearch, loadMore, loadQuotedTweet, loadReplies }
 }

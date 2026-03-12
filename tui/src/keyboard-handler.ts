@@ -93,12 +93,14 @@ function handleFeedView(
   if (name === 'up' || sequence === 'k') {
     const newIdx = Math.max(0, state.selectedTweetIdx() - 1)
     state.setSelectedTweetIdx(newIdx)
+    state.setDetailReplies([])
     scrollToCenter(newIdx, state)
     return
   }
   if (name === 'down' || sequence === 'j') {
     const newIdx = Math.min(tweets.length - 1, state.selectedTweetIdx() + 1)
     state.setSelectedTweetIdx(newIdx)
+    state.setDetailReplies([])
     scrollToCenter(newIdx, state)
     return
   }
@@ -124,6 +126,10 @@ function handleFeedView(
   }
   if (sequence === 'B') {
     void handlers.loadBookmarks()
+    return
+  }
+  if (sequence === 'r') {
+    void handlers.loadReplies()
     return
   }
   // Search disabled — requires X-Client-Transaction-Id protocol (not yet implemented)

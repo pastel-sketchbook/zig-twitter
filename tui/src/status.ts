@@ -5,7 +5,7 @@ function moreHint(hasMore: boolean): string {
 }
 
 export function feedStatus(count: number, hasMore = false): string {
-  return `${count} tweet${count === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail, f feed type, B bookmarks, R refresh${moreHint(hasMore)}, T theme, q quit`
+  return `${count} tweet${count === 1 ? '' : 's'} — ↑/↓ navigate, Enter detail, r replies, f feed type, B bookmarks, R refresh${moreHint(hasMore)}, T theme, q quit`
 }
 
 export function bookmarkStatus(count: number, hasMore = false): string {
