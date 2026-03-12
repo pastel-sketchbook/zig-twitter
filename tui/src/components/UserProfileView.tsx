@@ -60,20 +60,16 @@ export function UserProfileView(props: UserProfileViewProps) {
         {/* Stats */}
         <box flexDirection="row" paddingTop={1} gap={3}>
           <text fg={theme().responseFg}>
-            <strong>{formatCount(user()?.followersCount)}</strong>{' '}
-            <text fg={theme().mutedFg}>followers</text>
+            <strong>{formatCount(user()?.followersCount)}</strong> followers
           </text>
           <text fg={theme().responseFg}>
-            <strong>{formatCount(user()?.followingCount)}</strong>{' '}
-            <text fg={theme().mutedFg}>following</text>
+            <strong>{formatCount(user()?.followingCount)}</strong> following
           </text>
           <text fg={theme().responseFg}>
-            <strong>{formatCount(user()?.tweetsCount)}</strong>{' '}
-            <text fg={theme().mutedFg}>tweets</text>
+            <strong>{formatCount(user()?.tweetsCount)}</strong> tweets
           </text>
           <text fg={theme().responseFg}>
-            <strong>{formatCount(user()?.likesCount)}</strong>{' '}
-            <text fg={theme().mutedFg}>likes</text>
+            <strong>{formatCount(user()?.likesCount)}</strong> likes
           </text>
         </box>
 
