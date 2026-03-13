@@ -7,6 +7,10 @@
 /// - Atomic replacement via fixed image ID (i=1) and placement ID (p=1)
 /// - Synchronized output wrapping prevents flicker
 /// - All images converted to PNG before sending (kitty protocol requires f=100 = PNG)
+///
+/// Image conversion backends (detected at module load):
+/// - macOS: sips (built-in, no dependencies)
+/// - Linux: magick (ImageMagick v7), convert (ImageMagick v6), or ffmpeg (fallback)
 
 import { existsSync, openSync, unlinkSync, writeSync } from 'node:fs'
 
@@ -61,64 +65,188 @@ function isPng(data: Buffer): boolean {
   )
 }
 
-/**
- * Convert image data to PNG (and optionally resize) using macOS `sips` command.
- * When maxWidth/maxHeight are provided, the image is resized to fit within
- * that box while preserving aspect ratio. This dramatically reduces PNG size
- * and the number of kitty protocol chunks needed.
- * Returns the PNG buffer, or null if conversion fails.
- */
-async function convertToPng(
-  data: Buffer,
-  maxWidth?: number,
-  maxHeight?: number
-): Promise<Buffer | null> {
-  const ts = Date.now()
-  const tmpIn = `/tmp/zt-img-${ts}.dat`
-  const tmpOut = `/tmp/zt-img-${ts}.png`
+// ---------------------------------------------------------------------------
+// Image conversion backends
+// ---------------------------------------------------------------------------
+
+type Converter = 'sips' | 'magick' | 'convert' | 'ffmpeg' | 'none'
+
+/** Probe whether a command exists by running it with a harmless flag. */
+function hasCommand(cmd: string, args: string[]): boolean {
   try {
-    await Bun.write(tmpIn, data)
-
-    // Step 1: convert to PNG
-    const conv = Bun.spawnSync({
-      cmd: ['sips', '-s', 'format', 'png', tmpIn, '--out', tmpOut],
-      stdio: ['ignore', 'ignore', 'ignore'],
-    })
-    if (conv.exitCode !== 0) return null
-
-    // Step 2: resize in-place if dimensions provided
-    if (maxWidth && maxHeight) {
-      const resize = Bun.spawnSync({
-        cmd: ['sips', '--resampleHeightWidthMax', String(Math.max(maxWidth, maxHeight)), tmpOut],
-        stdio: ['ignore', 'ignore', 'ignore'],
-      })
-      if (resize.exitCode !== 0) {
-        /* resize failed — use unconverted PNG */
-      }
-    }
-
-    const pngFile = Bun.file(tmpOut)
-    const ab = await pngFile.arrayBuffer()
-    return Buffer.from(ab)
+    const result = Bun.spawnSync({ cmd: [cmd, ...args], stdio: ['ignore', 'ignore', 'ignore'] })
+    return result.exitCode === 0
   } catch {
-    return null
-  } finally {
+    return false
+  }
+}
+
+/** Detect the best available image converter at module load time. */
+function detectConverter(): Converter {
+  if (process.platform === 'darwin') {
+    // sips is always available on macOS
+    if (hasCommand('sips', ['--help'])) return 'sips'
+  }
+  // ImageMagick v7 (single `magick` binary)
+  if (hasCommand('magick', ['--version'])) return 'magick'
+  // ImageMagick v6 (separate `convert` binary)
+  if (hasCommand('convert', ['--version'])) return 'convert'
+  // ffmpeg as last resort
+  if (hasCommand('ffmpeg', ['-version'])) return 'ffmpeg'
+  // macOS fallback — try sips even on non-darwin (e.g., Asahi Linux)
+  if (hasCommand('sips', ['--help'])) return 'sips'
+  return 'none'
+}
+
+const IMAGE_CONVERTER: Converter = detectConverter()
+
+/** Which image converter was detected. Exported for diagnostics (shown in title bar). */
+export function converterName(): string {
+  return IMAGE_CONVERTER
+}
+
+/** Clean up temp files, ignoring errors. */
+function cleanupTmp(...paths: string[]): void {
+  for (const p of paths) {
     try {
-      if (existsSync(tmpIn)) unlinkSync(tmpIn)
-    } catch {
-      /* ignore */
-    }
-    try {
-      if (existsSync(tmpOut)) unlinkSync(tmpOut)
+      if (existsSync(p)) unlinkSync(p)
     } catch {
       /* ignore */
     }
   }
 }
 
+/** Read a file into a Buffer via Bun.file. */
+async function readTmpPng(path: string): Promise<Buffer> {
+  const ab = await Bun.file(path).arrayBuffer()
+  return Buffer.from(ab)
+}
+
+// --- sips (macOS) ---
+
+async function convertWithSips(
+  data: Buffer,
+  tmpIn: string,
+  tmpOut: string,
+  maxDim?: number
+): Promise<Buffer | null> {
+  await Bun.write(tmpIn, data)
+
+  const conv = Bun.spawnSync({
+    cmd: ['sips', '-s', 'format', 'png', tmpIn, '--out', tmpOut],
+    stdio: ['ignore', 'ignore', 'ignore'],
+  })
+  if (conv.exitCode !== 0) return null
+
+  if (maxDim) {
+    Bun.spawnSync({
+      cmd: ['sips', '--resampleHeightWidthMax', String(maxDim), tmpOut],
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    // resize failure is non-fatal — we still have the converted PNG
+  }
+
+  return readTmpPng(tmpOut)
+}
+
+// --- ImageMagick (v7 `magick` or v6 `convert`) ---
+
+async function convertWithMagick(
+  data: Buffer,
+  tmpIn: string,
+  tmpOut: string,
+  maxDim?: number,
+  bin = 'magick'
+): Promise<Buffer | null> {
+  await Bun.write(tmpIn, data)
+
+  // ImageMagick: convert + resize in a single invocation
+  // -resize NxN> means "shrink to fit NxN, keep aspect ratio, never enlarge"
+  const cmd = [bin, tmpIn]
+  if (maxDim) {
+    cmd.push('-resize', `${maxDim}x${maxDim}>`)
+  }
+  cmd.push('PNG32:', tmpOut)
+
+  const result = Bun.spawnSync({ cmd, stdio: ['ignore', 'ignore', 'ignore'] })
+  if (result.exitCode !== 0) return null
+
+  return readTmpPng(tmpOut)
+}
+
+// --- ffmpeg ---
+
+async function convertWithFfmpeg(
+  data: Buffer,
+  tmpIn: string,
+  tmpOut: string,
+  maxDim?: number
+): Promise<Buffer | null> {
+  await Bun.write(tmpIn, data)
+
+  // ffmpeg: convert to PNG, optionally scale down
+  // -vf scale uses -1 to preserve aspect ratio; min(maxDim, iw) avoids upscaling
+  const cmd = ['ffmpeg', '-y', '-i', tmpIn]
+  if (maxDim) {
+    const filter = `scale='min(${maxDim},iw)':'min(${maxDim},ih)':force_original_aspect_ratio=decrease`
+    cmd.push('-vf', filter)
+  }
+  cmd.push('-frames:v', '1', tmpOut)
+
+  const result = Bun.spawnSync({ cmd, stdio: ['ignore', 'ignore', 'ignore'] })
+  if (result.exitCode !== 0) return null
+
+  return readTmpPng(tmpOut)
+}
+
+// --- Dispatcher ---
+
+/**
+ * Convert image data to PNG (and optionally resize) using the best available backend.
+ * - macOS: sips (built-in)
+ * - Linux: magick (ImageMagick v7), convert (ImageMagick v6), or ffmpeg
+ *
+ * When maxWidth/maxHeight are provided, the image is resized to fit within
+ * that box while preserving aspect ratio. This dramatically reduces PNG size
+ * and the number of kitty protocol chunks needed.
+ * Returns the PNG buffer, or null if conversion fails or no converter is available.
+ */
+async function convertToPng(
+  data: Buffer,
+  maxWidth?: number,
+  maxHeight?: number
+): Promise<Buffer | null> {
+  if (IMAGE_CONVERTER === 'none') return null
+
+  const ts = Date.now()
+  const tmpIn = `/tmp/zt-img-${ts}.dat`
+  const tmpOut = `/tmp/zt-img-${ts}.png`
+  const maxDim = maxWidth && maxHeight ? Math.max(maxWidth, maxHeight) : undefined
+
+  try {
+    switch (IMAGE_CONVERTER) {
+      case 'sips':
+        return await convertWithSips(data, tmpIn, tmpOut, maxDim)
+      case 'magick':
+        return await convertWithMagick(data, tmpIn, tmpOut, maxDim, 'magick')
+      case 'convert':
+        return await convertWithMagick(data, tmpIn, tmpOut, maxDim, 'convert')
+      case 'ffmpeg':
+        return await convertWithFfmpeg(data, tmpIn, tmpOut, maxDim)
+      default:
+        return null
+    }
+  } catch {
+    return null
+  } finally {
+    cleanupTmp(tmpIn, tmpOut)
+  }
+}
+
 /**
  * Fetch an image URL and return PNG data ready for kitty protocol.
- * Automatically converts non-PNG images (JPEG, GIF, WebP) to PNG using sips.
+ * Automatically converts non-PNG images (JPEG, GIF, WebP) to PNG.
+ * Uses the best available converter: sips (macOS), magick/convert (ImageMagick), or ffmpeg.
  * When maxWidth/maxHeight are provided, the image is resized to fit within
  * that pixel box (reduces data from ~900KB to ~50-100KB for typical tweets).
  */

@@ -1,5 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js'
-import { clearKittyImage, fetchImage, supportsKittyGraphics, writeKittyImage } from '../kitty-image'
+import {
+  clearKittyImage,
+  converterName,
+  fetchImage,
+  supportsKittyGraphics,
+  writeKittyImage,
+} from '../kitty-image'
 import type { AppState, MediaItem } from '../state'
 
 const KITTY_SUPPORTED = supportsKittyGraphics()
@@ -213,7 +219,7 @@ export function ImageViewer(props: ImageViewerProps) {
             <text fg={theme().mutedFg}>
               {' '}
               {currentIdx() + 1}/{total()}
-              {KITTY_SUPPORTED ? ' [kitty]' : ''}
+              {KITTY_SUPPORTED ? ` [kitty+${converterName()}]` : ''}
             </text>
           </box>
 
