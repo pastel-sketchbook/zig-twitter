@@ -2,11 +2,14 @@ import { resolve } from 'node:path'
 import { useKeyboard, usePaste, useRenderer, useTerminalDimensions } from '@opentui/solid'
 import { onMount } from 'solid-js'
 import { Header } from './components/Header'
+import { ImageViewer } from './components/ImageViewer'
 import { InputDialog } from './components/InputDialog'
+import { MediaOverlay } from './components/MediaOverlay'
 import { StatusBar } from './components/StatusBar'
 import { TweetDetailView } from './components/TweetDetailView'
 import { TweetListView } from './components/TweetListView'
 import { UserProfileView } from './components/UserProfileView'
+import { VideoPlayer } from './components/VideoPlayer'
 import { createHandlers } from './handlers'
 import { createKeyboardHandler } from './keyboard-handler'
 import { createAppState } from './state'
@@ -110,6 +113,9 @@ const App = () => {
       <StatusBar state={state} />
 
       <InputDialog state={state} />
+      <MediaOverlay state={state} />
+      <ImageViewer state={state} />
+      <VideoPlayer state={state} />
     </box>
   )
 }

@@ -1,5 +1,5 @@
 import type { Handlers } from './handlers'
-import type { AppState } from './state'
+import type { AppState, MediaItem, Tweet } from './state'
 import { bookmarkStatus, detailStatus, feedStatus, searchStatus, userPostsStatus } from './status'
 
 export function createKeyboardHandler(state: AppState, handlers: Handlers, quit: () => void) {
@@ -9,6 +9,19 @@ export function createKeyboardHandler(state: AppState, handlers: Handlers, quit:
     // Global force-quit: Ctrl+C always works regardless of input mode
     if (key.ctrl && name === 'c') {
       quit()
+      return
+    }
+
+    // Media overlay mode: route keys based on viewer mode
+    if (state.mediaOverlayOpen()) {
+      const mode = state.mediaViewerMode()
+      if (mode === 'image') {
+        handleImageViewer(key, state)
+      } else if (mode === 'video') {
+        handleVideoPlayer(key, state)
+      } else {
+        handleMediaOverlay(key, state)
+      }
       return
     }
 
@@ -219,6 +232,20 @@ function handleDetailView(
     void handlers.unbookmark()
     return
   }
+  if (sequence === 'o') {
+    const tweet = state.selectedTweet()
+    if (tweet) {
+      const items = buildMediaItems(tweet)
+      if (items.length > 0) {
+        state.setMediaItems(items)
+        state.setMediaSelectedIdx(0)
+        state.setMediaViewerMode('list')
+        state.setMediaViewerIdx(0)
+        state.setMediaOverlayOpen(true)
+      }
+    }
+    return
+  }
   if (sequence === 'u') {
     const tweet = state.selectedTweet()
     if (tweet) {
@@ -270,6 +297,165 @@ function currentFeedStatus(state: AppState): string {
     return userPostsStatus(count, state.userPostsTarget(), hasMore)
   }
   return feedStatus(count, hasMore)
+}
+
+function handleMediaOverlay(key: { name?: string; sequence?: string }, state: AppState) {
+  const { name, sequence } = key
+  const items = state.mediaItems()
+
+  if (name === 'escape' || sequence === 'o') {
+    state.setMediaOverlayOpen(false)
+    state.setMediaViewerMode('list')
+    return
+  }
+  if (name === 'up' || sequence === 'k') {
+    state.setMediaSelectedIdx(Math.max(0, state.mediaSelectedIdx() - 1))
+    return
+  }
+  if (name === 'down' || sequence === 'j') {
+    state.setMediaSelectedIdx(Math.min(items.length - 1, state.mediaSelectedIdx() + 1))
+    return
+  }
+  if (name === 'return') {
+    const item = items[state.mediaSelectedIdx()]
+    if (!item) return
+
+    if (item.kind === 'photo') {
+      // Switch to image viewer mode
+      const imageItems = items.filter((m) => m.kind === 'photo')
+      const imageIdx = imageItems.indexOf(item)
+      state.setMediaViewerIdx(Math.max(0, imageIdx))
+      state.setMediaViewerMode('image')
+      return
+    }
+    if (item.kind === 'video' || item.kind === 'gif' || item.kind === 'youtube') {
+      // Switch to video player mode
+      const videoItems = items.filter(
+        (m) => m.kind === 'video' || m.kind === 'gif' || m.kind === 'youtube'
+      )
+      const videoIdx = videoItems.indexOf(item)
+      state.setMediaViewerIdx(Math.max(0, videoIdx))
+      state.setMediaViewerMode('video')
+      return
+    }
+    // For plain links, open in browser directly
+    openInBrowser(item.url)
+    state.setMediaOverlayOpen(false)
+    state.setMediaViewerMode('list')
+  }
+}
+
+function handleImageViewer(key: { name?: string; sequence?: string }, state: AppState) {
+  const { name, sequence } = key
+  const imageItems = state.mediaItems().filter((m) => m.kind === 'photo')
+
+  if (name === 'escape') {
+    // Go back to media list
+    state.setMediaViewerMode('list')
+    return
+  }
+  if (name === 'left' || sequence === 'h') {
+    state.setMediaViewerIdx(Math.max(0, state.mediaViewerIdx() - 1))
+    return
+  }
+  if (name === 'right' || sequence === 'l') {
+    state.setMediaViewerIdx(Math.min(imageItems.length - 1, state.mediaViewerIdx() + 1))
+    return
+  }
+  if (name === 'return') {
+    // Open current image in system viewer
+    const item = imageItems[state.mediaViewerIdx()]
+    if (item) {
+      openInBrowser(item.url)
+    }
+  }
+}
+
+function handleVideoPlayer(key: { name?: string; sequence?: string }, state: AppState) {
+  const { name, sequence } = key
+  const videoItems = state
+    .mediaItems()
+    .filter((m) => m.kind === 'video' || m.kind === 'gif' || m.kind === 'youtube')
+
+  if (name === 'escape') {
+    // Go back to media list
+    state.setMediaViewerMode('list')
+    return
+  }
+  if (name === 'left' || sequence === 'h') {
+    state.setMediaViewerIdx(Math.max(0, state.mediaViewerIdx() - 1))
+    return
+  }
+  if (name === 'right' || sequence === 'l') {
+    state.setMediaViewerIdx(Math.min(videoItems.length - 1, state.mediaViewerIdx() + 1))
+    return
+  }
+  if (sequence === 'p') {
+    // Play with mpv
+    const item = videoItems[state.mediaViewerIdx()]
+    if (item) {
+      playWithMpv(item.url, state)
+    }
+    return
+  }
+  if (name === 'return') {
+    // Open in browser
+    const item = videoItems[state.mediaViewerIdx()]
+    if (item) {
+      openInBrowser(item.url)
+    }
+  }
+}
+
+function openInBrowser(url: string) {
+  try {
+    Bun.spawn(['open', url], { stdout: 'ignore', stderr: 'ignore' })
+  } catch (_e: unknown) {
+    // best-effort
+  }
+}
+
+function playWithMpv(url: string, state: AppState) {
+  state.setMediaPlayerLoading(true)
+  try {
+    Bun.spawn(['mpv', '--force-window=yes', url], { stdout: 'ignore', stderr: 'ignore' })
+  } catch (_e: unknown) {
+    // mpv not installed or failed — fall back to browser
+    openInBrowser(url)
+  }
+  // Auto-dismiss loading animation after 3 seconds (cosmetic — we can't detect mpv readiness)
+  setTimeout(() => {
+    state.setMediaPlayerLoading(false)
+  }, 3000)
+}
+
+function isYouTubeUrl(url: string): boolean {
+  return url.includes('youtube.com') || url.includes('youtu.be')
+}
+
+function buildMediaItems(tweet: Tweet): MediaItem[] {
+  const items: MediaItem[] = []
+
+  for (const m of tweet.media) {
+    const dims = m.width && m.height ? ` (${m.width}×${m.height})` : ''
+    if (m.type === 'photo') {
+      items.push({ label: `Image${dims} — ${m.url}`, url: m.url, kind: 'photo' })
+    } else if (m.type === 'video') {
+      items.push({ label: `Video${dims} — ${m.url}`, url: m.url, kind: 'video' })
+    } else if (m.type === 'animated_gif') {
+      items.push({ label: `GIF${dims} — ${m.url}`, url: m.url, kind: 'gif' })
+    }
+  }
+
+  for (const url of tweet.urls) {
+    if (isYouTubeUrl(url)) {
+      items.push({ label: `YouTube — ${url}`, url, kind: 'youtube' })
+    } else {
+      items.push({ label: url, url, kind: 'link' })
+    }
+  }
+
+  return items
 }
 
 /// Scroll so the focused row stays at or above the vertical midpoint.

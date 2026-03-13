@@ -127,9 +127,13 @@ function mapTweet(raw: RawTweet): Tweet {
           createdAt: '',
           isRetweet: false,
           score: 0,
+          media: [],
+          urls: [],
         }
       : undefined,
     score: raw.score,
+    media: raw.media ?? [],
+    urls: raw.urls ?? [],
   }
 }
 

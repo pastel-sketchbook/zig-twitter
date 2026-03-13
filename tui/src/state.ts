@@ -22,6 +22,8 @@ export interface Tweet {
   retweetedBy?: string
   quotedTweet?: Tweet
   score: number
+  media: Array<{ type: string; url: string; width: number | null; height: number | null }>
+  urls: string[]
 }
 
 export interface UserProfile {
@@ -47,9 +49,16 @@ export interface DetailStackEntry {
   scrollTop: number
 }
 
+export interface MediaItem {
+  label: string
+  url: string
+  kind: 'photo' | 'video' | 'gif' | 'youtube' | 'link'
+}
+
 export type InputMode = 'none' | 'search'
 export type FeedSource = 'timeline' | 'bookmarks' | 'search' | 'user-posts'
 export type ActivePane = 'left' | 'right'
+export type MediaViewerMode = 'list' | 'image' | 'video'
 
 export function createAppState() {
   // View state
@@ -86,6 +95,14 @@ export function createAppState() {
   const [inputMode, setInputMode] = createSignal<InputMode>('none')
   const [inputValue, setInputValue] = createSignal('')
   const [inputPrompt, setInputPrompt] = createSignal('')
+
+  // Media overlay state
+  const [mediaOverlayOpen, setMediaOverlayOpen] = createSignal(false)
+  const [mediaItems, setMediaItems] = createSignal<MediaItem[]>([])
+  const [mediaSelectedIdx, setMediaSelectedIdx] = createSignal(0)
+  const [mediaViewerMode, setMediaViewerMode] = createSignal<MediaViewerMode>('list')
+  const [mediaViewerIdx, setMediaViewerIdx] = createSignal(0)
+  const [mediaPlayerLoading, setMediaPlayerLoading] = createSignal(false)
 
   // Terminal dimensions
   const [dimensions, setDimensions] = createSignal({ width: 80, height: 24 })
@@ -184,6 +201,20 @@ export function createAppState() {
     setInputValue,
     inputPrompt,
     setInputPrompt,
+
+    // Media overlay
+    mediaOverlayOpen,
+    setMediaOverlayOpen,
+    mediaItems,
+    setMediaItems,
+    mediaSelectedIdx,
+    setMediaSelectedIdx,
+    mediaViewerMode,
+    setMediaViewerMode,
+    mediaViewerIdx,
+    setMediaViewerIdx,
+    mediaPlayerLoading,
+    setMediaPlayerLoading,
 
     // Terminal dimensions
     dimensions,

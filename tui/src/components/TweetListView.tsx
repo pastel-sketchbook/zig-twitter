@@ -50,6 +50,14 @@ function TweetRow(props: { tweet: Tweet; idx: number; selected: boolean; state: 
       <box flexDirection="row" width="100%" gap={2} paddingBottom={0}>
         <text fg={mutedFg()}>
           {'  '}
+          {props.tweet.media.some((m) => m.type === 'video')
+            ? '🎬 '
+            : props.tweet.media.some((m) => m.type === 'photo')
+              ? '📷 '
+              : ''}
+          {props.tweet.urls.some((u) => u.includes('youtube.com') || u.includes('youtu.be'))
+            ? '▶️ '
+            : ''}
           {formatCount(props.tweet.likes)} likes {formatCount(props.tweet.retweets)} RT{' '}
           {formatCount(props.tweet.replies)} replies {formatCount(props.tweet.views)} views
         </text>

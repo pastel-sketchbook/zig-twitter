@@ -6,6 +6,8 @@ const testing = std.testing;
 
 const models = @import("models.zig");
 const Tweet = models.Tweet;
+const TweetMedia = models.TweetMedia;
+const MediaType = models.MediaType;
 const UserProfile = models.UserProfile;
 
 /// Format a number with K/M suffixes for compact display.
@@ -76,30 +78,64 @@ pub fn formatTweetDetail(tweet: Tweet, allocator: std.mem.Allocator) ![]const u8
     var bookmarks_buf: [16]u8 = undefined;
     var views_buf: [16]u8 = undefined;
 
-    return std.fmt.allocPrint(
-        allocator,
-        \\@{s}{s} ({s})
-        \\
-        \\{s}
-        \\
-        \\❤️ {s}  🔄 {s}  💬 {s}  🔖 {s}  👁️ {s}
-        \\🕐 {s} · https://x.com/{s}/status/{s}
-    ,
-        .{
-            tweet.author.screen_name,
-            if (tweet.author.verified) " ✓" else "",
-            tweet.author.name,
-            tweet.text,
-            formatNumber(&likes_buf, tweet.metrics.likes),
-            formatNumber(&rts_buf, tweet.metrics.retweets),
-            formatNumber(&replies_buf, tweet.metrics.replies),
-            formatNumber(&bookmarks_buf, tweet.metrics.bookmarks),
-            formatNumber(&views_buf, tweet.metrics.views),
-            tweet.created_at,
-            tweet.author.screen_name,
-            tweet.id,
-        },
-    );
+    var list = std.ArrayList(u8).init(allocator);
+    errdefer list.deinit();
+    const writer = list.writer();
+
+    // Author line
+    try writer.print("@{s}{s} ({s})", .{
+        tweet.author.screen_name,
+        if (tweet.author.verified) " ✓" else "",
+        tweet.author.name,
+    });
+
+    // Tweet text
+    try writer.print("\n\n{s}", .{tweet.text});
+
+    // Media section
+    if (tweet.media.len > 0) {
+        try writer.writeAll("\n");
+        for (tweet.media) |m| {
+            const prefix = switch (m.type) {
+                .photo => "📷",
+                .video => "🎬",
+                .animated_gif => "🔄",
+            };
+            try writer.print("\n{s} {s}", .{ prefix, m.url });
+        }
+    }
+
+    // URLs section
+    if (tweet.urls.len > 0) {
+        try writer.writeAll("\n");
+        for (tweet.urls) |url| {
+            const prefix = if (isYouTubeUrl(url)) "▶️" else "🔗";
+            try writer.print("\n{s} {s}", .{ prefix, url });
+        }
+    }
+
+    // Metrics line
+    try writer.print("\n\n❤️ {s}  🔄 {s}  💬 {s}  🔖 {s}  👁️ {s}", .{
+        formatNumber(&likes_buf, tweet.metrics.likes),
+        formatNumber(&rts_buf, tweet.metrics.retweets),
+        formatNumber(&replies_buf, tweet.metrics.replies),
+        formatNumber(&bookmarks_buf, tweet.metrics.bookmarks),
+        formatNumber(&views_buf, tweet.metrics.views),
+    });
+
+    // Timestamp line
+    try writer.print("\n🕐 {s} · https://x.com/{s}/status/{s}", .{
+        tweet.created_at,
+        tweet.author.screen_name,
+        tweet.id,
+    });
+
+    return list.toOwnedSlice();
+}
+
+fn isYouTubeUrl(url: []const u8) bool {
+    return std.mem.indexOf(u8, url, "youtube.com") != null or
+        std.mem.indexOf(u8, url, "youtu.be") != null;
 }
 
 /// Format a user profile for display.
@@ -217,4 +253,27 @@ test "formatFilterStats" {
     defer testing.allocator.free(stats);
     try testing.expect(std.mem.indexOf(u8, stats, "50") != null);
     try testing.expect(std.mem.indexOf(u8, stats, "20") != null);
+}
+
+test "formatTweetDetail includes media and urls" {
+    const media = [_]TweetMedia{
+        .{ .type = .photo, .url = "https://pbs.twimg.com/media/photo1.jpg" },
+    };
+    const urls = [_][]const u8{
+        "https://www.youtube.com/watch?v=abc123",
+    };
+    const tweet = Tweet{
+        .id = "789",
+        .text = "Check this out",
+        .author = .{ .id = "1", .name = "Tester", .screen_name = "tester" },
+        .metrics = .{ .likes = 50 },
+        .created_at = "2024-06-01",
+        .media = &media,
+        .urls = &urls,
+    };
+    const detail = try formatTweetDetail(tweet, testing.allocator);
+    defer testing.allocator.free(detail);
+
+    try testing.expect(std.mem.indexOf(u8, detail, "📷 https://pbs.twimg.com/media/photo1.jpg") != null);
+    try testing.expect(std.mem.indexOf(u8, detail, "▶️ https://www.youtube.com/watch?v=abc123") != null);
 }

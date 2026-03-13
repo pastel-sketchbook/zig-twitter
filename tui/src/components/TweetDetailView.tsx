@@ -56,6 +56,40 @@ export function TweetDetailView(props: TweetDetailViewProps) {
             <text fg={theme().responseFg}>{tweet()?.text}</text>
           </box>
 
+          {/* Media attachments */}
+          <Show when={tweet()?.media && tweet()?.media.length > 0}>
+            <box flexDirection="column" paddingTop={1}>
+              <For each={tweet()?.media ?? []}>
+                {(media) => (
+                  <text fg={theme().actionColor}>
+                    {media.type === 'photo' ? '📷' : media.type === 'video' ? '🎬' : '🔄'}{' '}
+                    {media.url}
+                    {media.width && media.height ? ` (${media.width}×${media.height})` : ''}
+                  </text>
+                )}
+              </For>
+            </box>
+          </Show>
+
+          {/* URLs (highlight YouTube) */}
+          <Show when={tweet()?.urls && tweet()?.urls.length > 0}>
+            <box flexDirection="column" paddingTop={1}>
+              <For each={tweet()?.urls ?? []}>
+                {(url) => (
+                  <text
+                    fg={
+                      url.includes('youtube.com') || url.includes('youtu.be')
+                        ? theme().actionColor
+                        : theme().mutedFg
+                    }
+                  >
+                    {url.includes('youtube.com') || url.includes('youtu.be') ? '▶️' : '🔗'} {url}
+                  </text>
+                )}
+              </For>
+            </box>
+          </Show>
+
           {/* Quoted tweet */}
           <Show when={tweet()?.quotedTweet}>
             <box
