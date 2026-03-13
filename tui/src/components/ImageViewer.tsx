@@ -261,7 +261,7 @@ export function ImageViewer(props: ImageViewerProps) {
           {/* Controls */}
           <box height={1} flexDirection="row">
             <box height={1} backgroundColor={theme().badges.navigation.bg} flexShrink={0}>
-              <text fg={theme().badges.navigation.fg}> left/right prev/next </text>
+              <text fg={theme().badges.navigation.fg}> ←/→ prev/next </text>
             </box>
             <text fg={theme().responseBg}> </text>
             <box height={1} backgroundColor={theme().badges.action.bg} flexShrink={0}>
