@@ -1,6 +1,24 @@
+# Zig
 .zig-cache/
+zig-cache/
 zig-out/
+
+# Bun / Node
 tui/node_modules/
+node_modules/
 tui/bun.lock
+
+# Environment
 .env*
+
+# Python
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Personal data
 bookmarks/

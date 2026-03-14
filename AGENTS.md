@@ -47,7 +47,6 @@ zig-twitter/
 ├── Taskfile.yml             # Task runner for local dev ergonomics
 ├── AGENTS.md                # Development guidelines (this file)
 ├── README.md                # Project overview and usage
-├── source.txt               # Upstream Python project reference
 ├── docs/
 │   └── rationale/           # Architecture decision records
 │       ├── 0001_cli_tui_hybrid.md
@@ -348,9 +347,9 @@ Always run all tests (except intentionally long-running ones) each time you make
 - Before committing Python changes, run `task python:check` and ensure zero errors.
 - Follow ruff defaults for style — no project-specific ruff config needed unless rules are added later.
 
-# Taskfile (Taskfile.yml) — internal note
+# Taskfile (Taskfile.yml)
 
-Internal: `Taskfile.yml` exists for local developer ergonomics—use the `task` runner to execute the small set of convenience tasks.
+`Taskfile.yml` exists for local developer ergonomics—use the `task` runner to execute the small set of convenience tasks.
 
 # Taskfile — quick reference
 
