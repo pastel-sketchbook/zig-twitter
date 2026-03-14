@@ -1,5 +1,7 @@
 # zig-twitter
 
+> **Unmaintained.** This project is not actively maintained. No bug fixes, feature requests, or pull reviews will happen — I don't have the time. If upstream [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) changes break something (stale GraphQL query IDs, new headers, endpoint changes), you are expected to fix it yourself — the codebase is designed to be LLM-friendly so point your coding agent at it. **Please do not open issues or bug reports on this repo.**
+
 A terminal-first Twitter/X client written in Zig, with an optional rich TUI powered by OpenTUI. No API keys required — uses cookie-based authentication.
 
 ## Features
