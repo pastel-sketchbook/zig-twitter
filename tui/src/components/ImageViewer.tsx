@@ -3,6 +3,7 @@ import {
   clearKittyImage,
   converterName,
   fetchImage,
+  pngDimensions,
   supportsKittyGraphics,
   writeKittyImage,
 } from '../kitty-image'
@@ -131,18 +132,49 @@ export function ImageViewer(props: ImageViewerProps) {
         return
       }
 
+      // Available cell area for the image
+      const areaCols = imageCols()
+      const areaRows = imageRows()
+
+      // Determine aspect-ratio-correct placement within the cell area.
+      // Each terminal cell is roughly 8px wide × 16px tall, so the cell
+      // aspect ratio is 0.5 (width/height in pixels per cell).
+      const CELL_ASPECT = 0.5 // cellPixelWidth / cellPixelHeight
+      let fitCols = areaCols
+      let fitRows = areaRows
+
+      const dims = pngDimensions(data)
+      if (dims) {
+        // Image aspect ratio in pixel space
+        const imgAspect = dims.width / dims.height
+        // Convert area dimensions to a comparable pixel-space aspect
+        const areaAspect = (areaCols * CELL_ASPECT) / areaRows
+
+        if (imgAspect > areaAspect) {
+          // Image is wider than area — constrain by columns
+          fitCols = areaCols
+          fitRows = Math.max(1, Math.round((areaCols * CELL_ASPECT) / imgAspect))
+        } else {
+          // Image is taller than area — constrain by rows
+          fitRows = areaRows
+          fitCols = Math.max(1, Math.round((areaRows * imgAspect) / CELL_ASPECT))
+        }
+      }
+
+      // Center within the available area
+      const offsetRows = Math.floor((areaRows - fitRows) / 2)
+      const offsetCols = Math.floor((areaCols - fitCols) / 2)
+
       // Calculate ANSI position (1-based)
       // Overlay top (0-based) + border(1) + title(1) + separator(1) → +3 content start
       // Convert to ANSI 1-based: +1
-      const row = centeredTop() + 4
-      const col = centeredLeft() + 3
-      const cols = imageCols()
-      const rows = imageRows()
+      const row = centeredTop() + 4 + offsetRows
+      const col = centeredLeft() + 3 + offsetCols
 
       const emit = () => {
         // writeKittyImage uses i=1,p=1 for atomic replacement —
         // no need to clear first (no visible gap)
-        writeKittyImage(data, row, col, cols, rows)
+        writeKittyImage(data, row, col, fitCols, fitRows)
       }
 
       // Initial draw after OpenTUI's render pass settles

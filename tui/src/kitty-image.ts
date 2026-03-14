@@ -65,6 +65,20 @@ function isPng(data: Buffer): boolean {
   )
 }
 
+/**
+ * Read width and height from a PNG buffer's IHDR chunk.
+ * Returns null if the buffer is too short or not valid PNG.
+ */
+export function pngDimensions(data: Buffer): { width: number; height: number } | null {
+  // PNG: 8-byte signature, then IHDR chunk: 4-byte length, 4-byte type, 4-byte width, 4-byte height
+  if (data.length < 24) return null
+  if (!isPng(data)) return null
+  const width = data.readUInt32BE(16)
+  const height = data.readUInt32BE(20)
+  if (width === 0 || height === 0) return null
+  return { width, height }
+}
+
 // ---------------------------------------------------------------------------
 // Image conversion backends
 // ---------------------------------------------------------------------------
