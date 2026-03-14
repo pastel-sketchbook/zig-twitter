@@ -117,6 +117,17 @@ tasks:
     cmds:
       - uv run python scripts/convert_bookmarks.py
 
+  bookmarks:count:
+    desc: Count files in the bookmarks folder
+    cmds:
+      - |
+        if [ -d bookmarks ]; then
+          count=$(find bookmarks -type f | wc -l | tr -d ' ')
+          echo "${count} files in bookmarks/"
+        else
+          echo "bookmarks/ directory does not exist"
+        fi
+
   bookmarks:analyze:
     desc: Analyze bookmarks (--period YYYY or YYYY-MM, --topic <name>, --top N, --json, --list-topics)
     cmds:

@@ -7,6 +7,7 @@ Stops after MAX_PAGES or when no more results are returned.
 Usage:
     uv run python scripts/fetch_bookmarks.py
     uv run python scripts/fetch_bookmarks.py --pages 10
+    uv run python scripts/fetch_bookmarks.py --pages 20 --start-page 11 --cursor "HBa..."
 """
 
 import argparse
@@ -42,6 +43,18 @@ def main():
         default=DEFAULT_MAX_PAGES,
         help=f"Maximum number of pages to fetch (default: {DEFAULT_MAX_PAGES})",
     )
+    parser.add_argument(
+        "--cursor",
+        type=str,
+        default=None,
+        help="Resume from a pagination cursor (from a previous run's last page)",
+    )
+    parser.add_argument(
+        "--start-page",
+        type=int,
+        default=1,
+        help="Starting page number for output filenames (default: 1)",
+    )
     args = parser.parse_args()
 
     if not BINARY.exists():
@@ -49,11 +62,12 @@ def main():
         print("Run 'zig build' first.", file=sys.stderr)
         sys.exit(1)
 
-    cursor = None
+    cursor = args.cursor
     total = 0
-    page = 0
+    start = args.start_page
+    page = start - 1
 
-    for page in range(1, args.pages + 1):
+    for page in range(start, start + args.pages):
         print(f"Fetching page {page}...", end=" ", flush=True)
         data = fetch_page(cursor, PAGE_SIZE)
         tweets = data.get("tweets", [])
@@ -70,7 +84,12 @@ def main():
             print("No more results.")
             break
 
-    print(f"\nDone. {total} tweets across {page} pages saved to /tmp/bm_page*.json")
+    print(
+        f"\nDone. {total} tweets across pages {start}-{page} saved to /tmp/bm_page*.json"
+    )
+    if cursor:
+        print(f"Next cursor: {cursor}")
+        print(f'Resume with: --start-page {page + 1} --cursor "{cursor}"')
 
 
 if __name__ == "__main__":
