@@ -106,3 +106,13 @@ tasks:
         fi
         git tag -a "${TAG}" -m "Release ${TAG}"
         echo "Created tag ${TAG}"
+
+  bookmarks:fetch:
+    desc: Fetch bookmarks (paginated) to /tmp/bm_page*.json
+    cmds:
+      - uv run python scripts/fetch_bookmarks.py {{.CLI_ARGS}}
+
+  bookmarks:convert:
+    desc: Convert fetched bookmark JSON to individual markdown files
+    cmds:
+      - uv run python scripts/convert_bookmarks.py

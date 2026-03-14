@@ -19,6 +19,8 @@ See [docs/rationale/0001_cli_tui_hybrid.md](docs/rationale/0001_cli_tui_hybrid.m
 
 **TUI sub-project (`tui/`):** Bun runtime, `@opentui/solid` (npm), `solid-js`, `@biomejs/biome` (dev).
 
+**Python scripts (`scripts/`):** Run exclusively via `uv run python`. No virtualenvs or `pip install` — `uv` manages everything.
+
 ## Python to Zig Component Mapping
 
 We ported the logical pipeline of `jackwener/twitter-cli` using Zig-native approaches:
@@ -50,6 +52,10 @@ zig-twitter/
 │   └── rationale/           # Architecture decision records
 │       ├── 0001_cli_tui_hybrid.md
 │       └── 0002_tech_stack.md
+├── scripts/                 # Python helper scripts (run via uv run python)
+│   ├── fetch_bookmarks.py   # Paginated bookmark fetcher -> /tmp/bm_page*.json
+│   └── convert_bookmarks.py # JSON -> individual markdown files with dedup
+├── bookmarks/               # (git-ignored) Exported bookmark markdown files
 ├── src/                     # Zig CLI source
 │   ├── root.zig             # Public API re-exports for testing
 │   ├── main.zig             # CLI entry point, arg parsing, command dispatch
@@ -197,11 +203,13 @@ twitter_cli/
 
 ## Upstream sync
 
-Last synced with [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) on **2026-03-11**:
-- GraphQL query IDs from `twitter_cli/graphql.py` `FALLBACK_QUERY_IDS`
+Last synced with [jackwener/twitter-cli](https://github.com/jackwener/twitter-cli) on **2026-03-14**:
+- GraphQL query IDs refreshed from live `fa0311/twitter-openapi` config (11 of 19 were stale; added `TweetResultByRestId`)
 - Feature flags from `twitter_cli/graphql.py` `_DEFAULT_FEATURES`
 - Header constants from `twitter_cli/constants.py`
 - Compact features optimization (only send true-valued features in GET URLs)
+- Bug fix: prefer `note_tweet` full text for long tweets (ported from `ce4326e`)
+- Noted upstream additions not yet ported: `article` command, `show` command with cache, advanced search options (`--from`/`--to`/`--lang`/`--since`/`--until`/`--has`/`--exclude`/`--min-likes`/`--min-retweets`), image upload (`--image`), time localization (`createdAtLocal`)
 
 ## Implementation status
 
@@ -353,6 +361,8 @@ Common tasks:
 - `task version:minor` — bumps minor version (0.1.0 -> 0.2.0)
 - `task version:major` — bumps major version (0.1.0 -> 1.0.0)
 - `task version:tag` — creates an annotated git tag `v{VERSION}` (requires clean working tree)
+- `task bookmarks:fetch` — fetches bookmarks (paginated) to `/tmp/bm_page*.json` via `uv run python`
+- `task bookmarks:convert` — converts fetched bookmark JSON to individual markdown files in `bookmarks/`
 
 Recommended local workflow:
 

@@ -78,7 +78,7 @@ pub fn formatTweetDetail(tweet: Tweet, allocator: std.mem.Allocator) ![]const u8
     var bookmarks_buf: [16]u8 = undefined;
     var views_buf: [16]u8 = undefined;
 
-    var list = std.ArrayList(u8).init(allocator);
+    var list = std.array_list.Managed(u8).init(allocator);
     errdefer list.deinit();
     const writer = list.writer();
 

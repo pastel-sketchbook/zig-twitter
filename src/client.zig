@@ -474,7 +474,16 @@ pub fn parseTweetResult(allocator: Allocator, result_val: json.Value, depth: u32
 
     return Tweet{
         .id = asStr(deepGet(actual_data, &.{key("rest_id")}), ""),
-        .text = asStr(deepGet(actual_legacy, &.{key("full_text")}), ""),
+        // Prefer note_tweet full text for long tweets ("Show More")
+        .text = blk: {
+            const note_text = asStr(deepGet(actual_data, &.{
+                key("note_tweet"),
+                key("note_tweet_results"),
+                key("result"),
+                key("text"),
+            }), "");
+            break :blk if (note_text.len > 0) note_text else asStr(deepGet(actual_legacy, &.{key("full_text")}), "");
+        },
         .author = author,
         .metrics = .{
             .likes = parseInt(deepGet(actual_legacy, &.{key("favorite_count")}), 0),

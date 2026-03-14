@@ -45,6 +45,7 @@ pub const Operation = enum {
     list_latest_tweets_timeline,
     followers,
     following,
+    tweet_result_by_rest_id,
     // Write operations
     create_tweet,
     delete_tweet,
@@ -69,6 +70,7 @@ pub const Operation = enum {
             .list_latest_tweets_timeline => "ListLatestTweetsTimeline",
             .followers => "Followers",
             .following => "Following",
+            .tweet_result_by_rest_id => "TweetResultByRestId",
             .create_tweet => "CreateTweet",
             .delete_tweet => "DeleteTweet",
             .favorite_tweet => "FavoriteTweet",
@@ -83,25 +85,26 @@ pub const Operation = enum {
     /// Returns the fallback query ID for this operation.
     pub fn fallbackQueryId(self: Operation) []const u8 {
         return switch (self) {
-            .home_timeline => "HCosKfLNW1AcOo3la3mMgg",
-            .home_latest_timeline => "U0cdisy7QFIoTfu3-Okw0A",
-            .bookmarks => "uzboyXSHSJrR-mGJqep0TQ",
-            .user_by_screen_name => "qRednkZG-rn1P6b48NINmQ",
-            .user_tweets => "E3opETHurmVJflFsUBVuUQ",
-            .search_timeline => "MJpyQGqgklrVl_0X9gNy3A",
-            .likes => "dv5-II7_Bup_PHish7p6fw",
-            .tweet_detail => "nBS-WpgA6ZG0CyNHD517JQ",
-            .list_latest_tweets_timeline => "ZBbXrl0FVnTqp7K6EAADog",
+            .home_timeline => "c-CzHF1LboFilMpsx4ZCrQ",
+            .home_latest_timeline => "BKB7oi212Fi7kQtCBGE4zA",
+            .bookmarks => "2neUNDqrrFzbLui8yallcQ",
+            .user_by_screen_name => "1VOOyvKkiI3FMmkeDNxM9A",
+            .user_tweets => "q6xj5bs0hapm9309hexA_g",
+            .search_timeline => "VhUd6vHVmLBcw0uX-6jMLA",
+            .likes => "lIDpu_NWL7_VhimGGt0o6A",
+            .tweet_detail => "xd_EMdYvB9hfZsZ6Idri0w",
+            .list_latest_tweets_timeline => "RlZzktZY_9wJynoepm8ZsA",
             .followers => "IOh4aS6UdGWGJUYTqliQ7Q",
             .following => "zx6e-TLzRkeDO_a7p4b3JQ",
-            .create_tweet => "bDE2rBtZb3uyrczSZ_pI9g",
+            .tweet_result_by_rest_id => "7xflPyRiUxGVbJd4uWmbfg",
+            .create_tweet => "IID9x6WsdMnTlXnzXGq8ng",
             .delete_tweet => "VaenaVgh5q5ih7kvyVjgtg",
             .favorite_tweet => "lI07N6Otwv1PhnEgXILM7A",
             .unfavorite_tweet => "ZYKSe-w7KEslx3JhSIk5LA",
-            .create_retweet => "ojPdsZsimiJrUGLR1sjVsA",
+            .create_retweet => "ojPdsZsimiJrUGLR1sjUtA",
             .delete_retweet => "iQtK4dl5hBmXewYZuEOKVw",
             .create_bookmark => "aoDbu3RHznuiSkQ9aNM67Q",
-            .delete_bookmark => "Wlmlj2-xISYCixDmuS8KNg",
+            .delete_bookmark => "Wlmlj2-xzyS1GN3a6cj-mQ",
         };
     }
 
@@ -176,7 +179,7 @@ test "Operation.graphqlUrl builds correct URL" {
     const url = try Operation.home_timeline.graphqlUrl(testing.allocator);
     defer testing.allocator.free(url);
     try testing.expectEqualStrings(
-        "https://x.com/i/api/graphql/HCosKfLNW1AcOo3la3mMgg/HomeTimeline",
+        "https://x.com/i/api/graphql/c-CzHF1LboFilMpsx4ZCrQ/HomeTimeline",
         url,
     );
 }

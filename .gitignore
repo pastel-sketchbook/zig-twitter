@@ -3,3 +3,4 @@ zig-out/
 tui/node_modules/
 tui/bun.lock
 .env*
+bookmarks/
