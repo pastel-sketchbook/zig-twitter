@@ -54,7 +54,8 @@ zig-twitter/
 │       └── 0002_tech_stack.md
 ├── scripts/                 # Python helper scripts (run via uv run python)
 │   ├── fetch_bookmarks.py   # Paginated bookmark fetcher -> /tmp/bm_page*.json
-│   └── convert_bookmarks.py # JSON -> individual markdown files with dedup
+│   ├── convert_bookmarks.py # JSON -> individual markdown files with dedup
+│   └── analyze_bookmarks.py # Bookmark analysis report (topics, engagement, etc.)
 ├── bookmarks/               # (git-ignored) Exported bookmark markdown files
 ├── src/                     # Zig CLI source
 │   ├── root.zig             # Public API re-exports for testing
@@ -339,6 +340,14 @@ Always run all tests (except intentionally long-running ones) each time you make
 - For clean terminal exit, always use `renderer.destroy()` (obtained via `useRenderer()`) — never `process.exit()`.
 - Theme files are GPUI JSON format in `tui/themes/`. Theme preference persists to `~/.zig-twitter/prefs.json`.
 
+# Python-specific
+
+- Python helper scripts live in `scripts/`. **Always** run them via `uv run python` — never bare `python3`, `pip install`, or virtualenvs.
+- Lint and format with `ruff`: `task python:check` (lint + format check + type check) or `task python:fmt` (auto-fix + format).
+- Type-check with `ty` (via `uvx ty check scripts/`). Fix all type errors before committing.
+- Before committing Python changes, run `task python:check` and ensure zero errors.
+- Follow ruff defaults for style — no project-specific ruff config needed unless rules are added later.
+
 # Taskfile (Taskfile.yml) — internal note
 
 Internal: `Taskfile.yml` exists for local developer ergonomics—use the `task` runner to execute the small set of convenience tasks.
@@ -363,6 +372,9 @@ Common tasks:
 - `task version:tag` — creates an annotated git tag `v{VERSION}` (requires clean working tree)
 - `task bookmarks:fetch` — fetches bookmarks (paginated) to `/tmp/bm_page*.json` via `uv run python`
 - `task bookmarks:convert` — converts fetched bookmark JSON to individual markdown files in `bookmarks/`
+- `task bookmarks:analyze` — analyzes bookmarks (supports `--period YYYY` or `YYYY-MM`, `--topic <name>`, `--top N`, `--json`, `--list-topics`)
+- `task python:check` — lint, format check, and type-check Python scripts (ruff + ty)
+- `task python:fmt` — auto-fix and format Python scripts (ruff)
 
 Recommended local workflow:
 

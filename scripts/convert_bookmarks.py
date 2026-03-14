@@ -11,10 +11,10 @@ Usage:
 
 import glob
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 BOOKMARKS_DIR = Path(__file__).resolve().parent.parent / "bookmarks"
 TRACKING_FILE = BOOKMARKS_DIR / "converted_ids.json"
@@ -139,6 +139,7 @@ def main():
     BOOKMARKS_DIR.mkdir(parents=True, exist_ok=True)
 
     # Load tracking data
+    tracking: dict[str, Any]
     if TRACKING_FILE.exists():
         with open(TRACKING_FILE) as f:
             tracking = json.load(f)

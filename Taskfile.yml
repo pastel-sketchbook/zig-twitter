@@ -116,3 +116,21 @@ tasks:
     desc: Convert fetched bookmark JSON to individual markdown files
     cmds:
       - uv run python scripts/convert_bookmarks.py
+
+  bookmarks:analyze:
+    desc: Analyze bookmarks (--period YYYY or YYYY-MM, --topic <name>, --top N, --json, --list-topics)
+    cmds:
+      - uv run python scripts/analyze_bookmarks.py {{.CLI_ARGS}}
+
+  python:check:
+    desc: Lint and type-check Python scripts (ruff + ty)
+    cmds:
+      - ruff check scripts/
+      - ruff format --check scripts/
+      - uvx ty check scripts/
+
+  python:fmt:
+    desc: Auto-format and fix Python scripts (ruff)
+    cmds:
+      - ruff check scripts/ --fix
+      - ruff format scripts/
