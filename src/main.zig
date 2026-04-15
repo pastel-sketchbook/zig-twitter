@@ -33,6 +33,7 @@
 ///     --version, -V    Show version
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 const auth_mod = @import("auth.zig");
 const config_mod = @import("config.zig");
@@ -43,6 +44,10 @@ const serialization = @import("serialization.zig");
 const models = @import("models.zig");
 
 const version = "0.1.0";
+
+/// Module-level Io instance, set once in main() and used by all command runners.
+/// In tests, use std.testing.io instead.
+var global_io: Io = undefined;
 
 // ── Argument parsing ──────────────────────────────────────────────────
 
@@ -564,7 +569,7 @@ fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
 /// "https://x.com/user/status/123456" -> "123456"
 /// "123456" -> "123456"
 fn extractTweetId(raw: []const u8) []const u8 {
-    const trimmed = std.mem.trimRight(u8, raw, "/");
+    const trimmed = std.mem.trimEnd(u8, raw, "/");
     if (std.mem.lastIndexOf(u8, trimmed, "/")) |pos| {
         return trimmed[pos + 1 ..];
     }
@@ -629,20 +634,19 @@ const help_text =
 
 // ── Command execution ─────────────────────────────────────────────────
 
-pub fn main() !void {
-    var gpa_state: std.heap.GeneralPurposeAllocator(.{}) = .init;
-    defer _ = gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    global_io = init.io;
 
     var stderr_buf: [4096]u8 = undefined;
     var stdout_buf: [4096]u8 = undefined;
-    var stderr_writer = std.fs.File.stderr().writer(&stderr_buf);
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buf);
+    var stderr_writer = Io.File.stderr().writer(init.io, &stderr_buf);
+    var stdout_writer = Io.File.stdout().writer(init.io, &stdout_buf);
     const stderr = &stderr_writer.interface;
     const stdout = &stdout_writer.interface;
 
     // Collect args (skip argv[0])
-    var arg_iter = std.process.args();
+    var arg_iter = std.process.Args.Iterator.init(init.minimal.args);
     _ = arg_iter.skip(); // skip program name
 
     var arg_list: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -755,8 +759,8 @@ fn getClient(gpa: Allocator, stderr: *IoWriter) !client_mod.TwitterClient {
         try stderr.flush();
         std.process.exit(1);
     };
-    const cfg = config_mod.loadConfig();
-    return client_mod.TwitterClient.init(gpa, cookies, cfg.rate_limit);
+    const cfg = config_mod.loadConfig(global_io);
+    return client_mod.TwitterClient.init(gpa, global_io, cookies, cfg.rate_limit);
 }
 
 fn outputTweetsJson(tweets: []const models.Tweet, next_cursor: ?[]const u8, gpa: Allocator, stdout: *IoWriter) !void {
@@ -804,13 +808,11 @@ fn outputUserTable(users: []const models.UserProfile, gpa: Allocator, title: []c
 fn saveTweetsToFile(tweets: []const models.Tweet, path: []const u8, gpa: Allocator, stderr: *IoWriter) !void {
     const json_str = try serialization.tweetsToJsonString(tweets, gpa);
     defer gpa.free(json_str);
-    const file = std.fs.cwd().createFile(path, .{}) catch {
+    Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = json_str }) catch {
         try stderr.print("Error: could not write to '{s}'\n", .{path});
         try stderr.flush();
         std.process.exit(1);
     };
-    defer file.close();
-    try file.writeAll(json_str);
     try stderr.print("Saved to {s}\n", .{path});
     try stderr.flush();
 }
@@ -819,12 +821,9 @@ fn saveTweetsToFile(tweets: []const models.Tweet, path: []const u8, gpa: Allocat
 /// Returns an owned slice of Tweets. Caller is responsible for the
 /// arena allocator that backs string data.
 pub fn loadTweetsFromFile(path: []const u8, allocator: Allocator) ![]models.Tweet {
-    const file = std.fs.cwd().openFile(path, .{}) catch {
+    const io = if (@import("builtin").is_test) std.testing.io else global_io;
+    const contents = Io.Dir.cwd().readFileAlloc(io, path, allocator, Io.Limit.limited(10 * 1024 * 1024)) catch {
         return error.FileNotFound;
-    };
-    defer file.close();
-    const contents = file.readToEndAlloc(allocator, 10 * 1024 * 1024) catch {
-        return error.ReadFailed;
     };
     return serialization.tweetsFromJsonString(contents, allocator) catch {
         return error.InvalidJson;
@@ -838,7 +837,7 @@ fn applyFilter(tweets: []const models.Tweet, do_filter: bool, gpa: Allocator, st
         @memcpy(result, tweets);
         return result;
     }
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const original_count = tweets.len;
     const filtered = try filter_mod.filterTweets(tweets, cfg.filter, gpa);
     const stats = try formatter.formatFilterStats(original_count, filtered.len, gpa);
@@ -856,7 +855,6 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
         const tweets = loadTweetsFromFile(path, gpa) catch |err| {
             switch (err) {
                 error.FileNotFound => try stderr.print("Error: could not open '{s}'\n", .{path}),
-                error.ReadFailed => try stderr.print("Error: could not read '{s}'\n", .{path}),
                 error.InvalidJson => try stderr.print("Error: invalid tweet JSON in '{s}'\n", .{path}),
             }
             try stderr.flush();
@@ -882,7 +880,7 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
         return;
     }
 
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
     const label = if (opts.feed_type == .following) "following feed" else "home timeline";
 
@@ -918,7 +916,7 @@ fn runFeed(gpa: Allocator, opts: FeedOptions, stderr: *IoWriter, stdout: *IoWrit
 }
 
 fn runFavorites(gpa: Allocator, opts: TimelineOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching favorites ({d} tweets)...\n", .{count});
@@ -948,7 +946,7 @@ fn runFavorites(gpa: Allocator, opts: TimelineOptions, stderr: *IoWriter, stdout
 }
 
 fn runSearch(gpa: Allocator, opts: SearchOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Searching '{s}' ({s}, {d} tweets)...\n", .{ opts.query, opts.product.toStr(), count });
@@ -1002,7 +1000,7 @@ fn runUser(gpa: Allocator, opts: UserOptions, stderr: *IoWriter, stdout: *IoWrit
 
 fn runUserPosts(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
     const name = stripAt(opts.screen_name);
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching @{s}'s profile...\n", .{name});
@@ -1029,7 +1027,7 @@ fn runUserPosts(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, st
 
 fn runLikes(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
     const name = stripAt(opts.screen_name);
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching @{s}'s profile...\n", .{name});
@@ -1059,7 +1057,7 @@ fn runLikes(gpa: Allocator, opts: UserTimelineOptions, stderr: *IoWriter, stdout
 
 fn runTweetCmd(gpa: Allocator, opts: TweetOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
     const tweet_id = extractTweetId(opts.tweet_id);
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching tweet {s}...\n", .{tweet_id});
@@ -1093,7 +1091,7 @@ fn runTweetCmd(gpa: Allocator, opts: TweetOptions, stderr: *IoWriter, stdout: *I
 }
 
 fn runList(gpa: Allocator, opts: ListOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching list {s} ({d} tweets)...\n", .{ opts.list_id, count });
@@ -1120,7 +1118,7 @@ fn runList(gpa: Allocator, opts: ListOptions, stderr: *IoWriter, stdout: *IoWrit
 
 fn runFollowers(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
     const name = stripAt(opts.screen_name);
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching @{s}'s profile...\n", .{name});
@@ -1147,7 +1145,7 @@ fn runFollowers(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout
 
 fn runFollowing(gpa: Allocator, opts: UserListOptions, stderr: *IoWriter, stdout: *IoWriter) !void {
     const name = stripAt(opts.screen_name);
-    const cfg = config_mod.loadConfig();
+    const cfg = config_mod.loadConfig(global_io);
     const count = resolveFetchCount(opts.max_count, cfg.fetch.count);
 
     try stderr.print("Fetching @{s}'s profile...\n", .{name});
@@ -1553,11 +1551,9 @@ test "loadTweetsFromFile round-trip" {
     const json_str = try serialization.tweetsToJsonString(&tweets, alloc);
     const tmp_path = ".zig-cache/test_tweets.json";
     {
-        const file = try std.fs.cwd().createFile(tmp_path, .{});
-        defer file.close();
-        try file.writeAll(json_str);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = tmp_path, .data = json_str });
     }
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer Io.Dir.cwd().deleteFile(testing.io, tmp_path) catch {};
 
     const loaded = try loadTweetsFromFile(tmp_path, alloc);
     try testing.expectEqual(@as(usize, 1), loaded.len);
@@ -1580,11 +1576,9 @@ test "loadTweetsFromFile returns error for invalid JSON" {
 
     const tmp_path = ".zig-cache/test_bad_tweets.json";
     {
-        const file = try std.fs.cwd().createFile(tmp_path, .{});
-        defer file.close();
-        try file.writeAll("not valid json at all");
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = tmp_path, .data = "not valid json at all" });
     }
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer Io.Dir.cwd().deleteFile(testing.io, tmp_path) catch {};
 
     const result = loadTweetsFromFile(tmp_path, alloc);
     try testing.expectError(error.InvalidJson, result);

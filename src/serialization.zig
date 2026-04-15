@@ -18,83 +18,83 @@ const UserProfile = models.UserProfile;
 /// Serialize a Tweet to a JSON object value.
 /// Caller must manage the lifetime of strings via the arena allocator.
 pub fn tweetToJson(tweet: Tweet, allocator: Allocator) !json.Value {
-    var obj = json.ObjectMap.init(allocator);
+    var obj = json.ObjectMap.empty;
 
-    try obj.put("id", .{ .string = tweet.id });
-    try obj.put("text", .{ .string = tweet.text });
-    try obj.put("createdAt", .{ .string = tweet.created_at });
-    try obj.put("isRetweet", .{ .bool = tweet.is_retweet });
-    try obj.put("lang", .{ .string = tweet.lang });
-    try obj.put("score", .{ .float = tweet.score });
+    try obj.put(allocator, "id", .{ .string = tweet.id });
+    try obj.put(allocator, "text", .{ .string = tweet.text });
+    try obj.put(allocator, "createdAt", .{ .string = tweet.created_at });
+    try obj.put(allocator, "isRetweet", .{ .bool = tweet.is_retweet });
+    try obj.put(allocator, "lang", .{ .string = tweet.lang });
+    try obj.put(allocator, "score", .{ .float = tweet.score });
 
     if (tweet.retweeted_by) |rb| {
-        try obj.put("retweetedBy", .{ .string = rb });
+        try obj.put(allocator, "retweetedBy", .{ .string = rb });
     } else {
-        try obj.put("retweetedBy", .null);
+        try obj.put(allocator, "retweetedBy", .null);
     }
 
     // Author
-    var author_obj = json.ObjectMap.init(allocator);
-    try author_obj.put("id", .{ .string = tweet.author.id });
-    try author_obj.put("name", .{ .string = tweet.author.name });
-    try author_obj.put("screenName", .{ .string = tweet.author.screen_name });
-    try author_obj.put("profileImageUrl", .{ .string = tweet.author.profile_image_url });
-    try author_obj.put("verified", .{ .bool = tweet.author.verified });
-    try obj.put("author", .{ .object = author_obj });
+    var author_obj = json.ObjectMap.empty;
+    try author_obj.put(allocator, "id", .{ .string = tweet.author.id });
+    try author_obj.put(allocator, "name", .{ .string = tweet.author.name });
+    try author_obj.put(allocator, "screenName", .{ .string = tweet.author.screen_name });
+    try author_obj.put(allocator, "profileImageUrl", .{ .string = tweet.author.profile_image_url });
+    try author_obj.put(allocator, "verified", .{ .bool = tweet.author.verified });
+    try obj.put(allocator, "author", .{ .object = author_obj });
 
     // Metrics
-    var metrics_obj = json.ObjectMap.init(allocator);
-    try metrics_obj.put("likes", .{ .integer = @intCast(tweet.metrics.likes) });
-    try metrics_obj.put("retweets", .{ .integer = @intCast(tweet.metrics.retweets) });
-    try metrics_obj.put("replies", .{ .integer = @intCast(tweet.metrics.replies) });
-    try metrics_obj.put("quotes", .{ .integer = @intCast(tweet.metrics.quotes) });
-    try metrics_obj.put("views", .{ .integer = @intCast(tweet.metrics.views) });
-    try metrics_obj.put("bookmarks", .{ .integer = @intCast(tweet.metrics.bookmarks) });
-    try obj.put("metrics", .{ .object = metrics_obj });
+    var metrics_obj = json.ObjectMap.empty;
+    try metrics_obj.put(allocator, "likes", .{ .integer = @intCast(tweet.metrics.likes) });
+    try metrics_obj.put(allocator, "retweets", .{ .integer = @intCast(tweet.metrics.retweets) });
+    try metrics_obj.put(allocator, "replies", .{ .integer = @intCast(tweet.metrics.replies) });
+    try metrics_obj.put(allocator, "quotes", .{ .integer = @intCast(tweet.metrics.quotes) });
+    try metrics_obj.put(allocator, "views", .{ .integer = @intCast(tweet.metrics.views) });
+    try metrics_obj.put(allocator, "bookmarks", .{ .integer = @intCast(tweet.metrics.bookmarks) });
+    try obj.put(allocator, "metrics", .{ .object = metrics_obj });
 
     // Media
     var media_arr = json.Array.init(allocator);
     for (tweet.media) |m| {
-        var media_obj = json.ObjectMap.init(allocator);
-        try media_obj.put("type", .{ .string = mediaTypeToString(m.type) });
-        try media_obj.put("url", .{ .string = m.url });
+        var media_obj = json.ObjectMap.empty;
+        try media_obj.put(allocator, "type", .{ .string = mediaTypeToString(m.type) });
+        try media_obj.put(allocator, "url", .{ .string = m.url });
         if (m.width) |w| {
-            try media_obj.put("width", .{ .integer = @intCast(w) });
+            try media_obj.put(allocator, "width", .{ .integer = @intCast(w) });
         } else {
-            try media_obj.put("width", .null);
+            try media_obj.put(allocator, "width", .null);
         }
         if (m.height) |h| {
-            try media_obj.put("height", .{ .integer = @intCast(h) });
+            try media_obj.put(allocator, "height", .{ .integer = @intCast(h) });
         } else {
-            try media_obj.put("height", .null);
+            try media_obj.put(allocator, "height", .null);
         }
         try media_arr.append(.{ .object = media_obj });
     }
-    try obj.put("media", .{ .array = media_arr });
+    try obj.put(allocator, "media", .{ .array = media_arr });
 
     // URLs
     var urls_arr = json.Array.init(allocator);
     for (tweet.urls) |u| {
         try urls_arr.append(.{ .string = u });
     }
-    try obj.put("urls", .{ .array = urls_arr });
+    try obj.put(allocator, "urls", .{ .array = urls_arr });
 
     // Quoted tweet (includes metrics for TUI detail view)
     if (tweet.quoted_tweet) |qt| {
-        var qt_obj = json.ObjectMap.init(allocator);
-        try qt_obj.put("id", .{ .string = qt.id });
-        try qt_obj.put("text", .{ .string = qt.text });
-        var qt_author = json.ObjectMap.init(allocator);
-        try qt_author.put("screenName", .{ .string = qt.author.screen_name });
-        try qt_author.put("name", .{ .string = qt.author.name });
-        try qt_obj.put("author", .{ .object = qt_author });
-        var qt_metrics = json.ObjectMap.init(allocator);
-        try qt_metrics.put("likes", .{ .integer = @intCast(qt.metrics.likes) });
-        try qt_metrics.put("retweets", .{ .integer = @intCast(qt.metrics.retweets) });
-        try qt_metrics.put("replies", .{ .integer = @intCast(qt.metrics.replies) });
-        try qt_metrics.put("views", .{ .integer = @intCast(qt.metrics.views) });
-        try qt_obj.put("metrics", .{ .object = qt_metrics });
-        try obj.put("quotedTweet", .{ .object = qt_obj });
+        var qt_obj = json.ObjectMap.empty;
+        try qt_obj.put(allocator, "id", .{ .string = qt.id });
+        try qt_obj.put(allocator, "text", .{ .string = qt.text });
+        var qt_author = json.ObjectMap.empty;
+        try qt_author.put(allocator, "screenName", .{ .string = qt.author.screen_name });
+        try qt_author.put(allocator, "name", .{ .string = qt.author.name });
+        try qt_obj.put(allocator, "author", .{ .object = qt_author });
+        var qt_metrics = json.ObjectMap.empty;
+        try qt_metrics.put(allocator, "likes", .{ .integer = @intCast(qt.metrics.likes) });
+        try qt_metrics.put(allocator, "retweets", .{ .integer = @intCast(qt.metrics.retweets) });
+        try qt_metrics.put(allocator, "replies", .{ .integer = @intCast(qt.metrics.replies) });
+        try qt_metrics.put(allocator, "views", .{ .integer = @intCast(qt.metrics.views) });
+        try qt_obj.put(allocator, "metrics", .{ .object = qt_metrics });
+        try obj.put(allocator, "quotedTweet", .{ .object = qt_obj });
     }
 
     return .{ .object = obj };
@@ -148,21 +148,21 @@ pub fn tweetFromJson(value: json.Value) !Tweet {
 
 /// Serialize a UserProfile to a JSON object value.
 pub fn userProfileToJson(user: UserProfile, allocator: Allocator) !json.Value {
-    var obj = json.ObjectMap.init(allocator);
+    var obj = json.ObjectMap.empty;
 
-    try obj.put("id", .{ .string = user.id });
-    try obj.put("name", .{ .string = user.name });
-    try obj.put("screenName", .{ .string = user.screen_name });
-    try obj.put("bio", .{ .string = user.bio });
-    try obj.put("location", .{ .string = user.location });
-    try obj.put("url", .{ .string = user.url });
-    try obj.put("followers", .{ .integer = @intCast(user.followers_count) });
-    try obj.put("following", .{ .integer = @intCast(user.following_count) });
-    try obj.put("tweets", .{ .integer = @intCast(user.tweets_count) });
-    try obj.put("likes", .{ .integer = @intCast(user.likes_count) });
-    try obj.put("verified", .{ .bool = user.verified });
-    try obj.put("profileImageUrl", .{ .string = user.profile_image_url });
-    try obj.put("createdAt", .{ .string = user.created_at });
+    try obj.put(allocator, "id", .{ .string = user.id });
+    try obj.put(allocator, "name", .{ .string = user.name });
+    try obj.put(allocator, "screenName", .{ .string = user.screen_name });
+    try obj.put(allocator, "bio", .{ .string = user.bio });
+    try obj.put(allocator, "location", .{ .string = user.location });
+    try obj.put(allocator, "url", .{ .string = user.url });
+    try obj.put(allocator, "followers", .{ .integer = @intCast(user.followers_count) });
+    try obj.put(allocator, "following", .{ .integer = @intCast(user.following_count) });
+    try obj.put(allocator, "tweets", .{ .integer = @intCast(user.tweets_count) });
+    try obj.put(allocator, "likes", .{ .integer = @intCast(user.likes_count) });
+    try obj.put(allocator, "verified", .{ .bool = user.verified });
+    try obj.put(allocator, "profileImageUrl", .{ .string = user.profile_image_url });
+    try obj.put(allocator, "createdAt", .{ .string = user.created_at });
 
     return .{ .object = obj };
 }
@@ -212,12 +212,12 @@ pub fn paginatedTweetsToJsonString(tweets: []const Tweet, cursor: ?[]const u8, a
         const val = try tweetToJson(t, allocator);
         try arr.append(val);
     }
-    var obj = json.ObjectMap.init(allocator);
-    try obj.put("tweets", .{ .array = arr });
+    var obj = json.ObjectMap.empty;
+    try obj.put(allocator, "tweets", .{ .array = arr });
     if (cursor) |c| {
-        try obj.put("cursor", .{ .string = c });
+        try obj.put(allocator, "cursor", .{ .string = c });
     } else {
-        try obj.put("cursor", .null);
+        try obj.put(allocator, "cursor", .null);
     }
     return try stringifyPretty(.{ .object = obj }, allocator);
 }
@@ -231,12 +231,12 @@ pub fn paginatedUsersToJsonString(users: []const UserProfile, cursor: ?[]const u
         const val = try userProfileToJson(u, allocator);
         try arr.append(val);
     }
-    var obj = json.ObjectMap.init(allocator);
-    try obj.put("users", .{ .array = arr });
+    var obj = json.ObjectMap.empty;
+    try obj.put(allocator, "users", .{ .array = arr });
     if (cursor) |c| {
-        try obj.put("cursor", .{ .string = c });
+        try obj.put(allocator, "cursor", .{ .string = c });
     } else {
-        try obj.put("cursor", .null);
+        try obj.put(allocator, "cursor", .null);
     }
     return try stringifyPretty(.{ .object = obj }, allocator);
 }
@@ -251,7 +251,7 @@ pub fn tweetsFromJsonString(json_str: []const u8, allocator: Allocator) ![]Tweet
         else => return error.InvalidJson,
     };
 
-    var tweets = std.ArrayListUnmanaged(Tweet){};
+    var tweets: std.ArrayListUnmanaged(Tweet) = .empty;
     for (arr.items) |item| {
         const tweet = try tweetFromJson(item);
         try tweets.append(allocator, tweet);

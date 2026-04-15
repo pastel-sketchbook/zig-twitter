@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 pub const FilterMode = enum {
     top_n,
@@ -86,36 +87,40 @@ pub fn loadConfigFromString(toml: []const u8) Config {
 
 /// Load a Config from a TOML file at the given path, merged over defaults.
 /// If the file cannot be read, returns the default config.
-pub fn loadConfigFromFile(path: []const u8) Config {
-    const file = std.fs.cwd().openFile(path, .{}) catch return defaultConfig();
-    defer file.close();
+pub fn loadConfigFromFile(io: Io, path: []const u8) Config {
     var buf: [8192]u8 = undefined;
-    const len = file.readAll(&buf) catch return defaultConfig();
-    return loadConfigFromString(buf[0..len]);
+    const contents = Io.Dir.cwd().readFile(io, path, &buf) catch return defaultConfig();
+    return loadConfigFromString(contents);
+}
+
+/// Get the POSIX environment block from the C runtime.
+fn getPosixBlock() std.process.Environ.Block {
+    const c_env = std.c.environ;
+    var env_count: usize = 0;
+    while (c_env[env_count] != null) : (env_count += 1) {}
+    return .{ .slice = c_env[0..env_count :null] };
 }
 
 /// Try default config paths: ./config.toml, then ~/.config/zig-twitter/config.toml.
 /// Returns the default config if no file is found.
-pub fn loadConfig() Config {
+pub fn loadConfig(io: Io) Config {
     // Try current directory first
-    if (loadConfigFromFileIfExists("config.toml")) |cfg| return cfg;
+    if (loadConfigFromFileIfExists(io, "config.toml")) |cfg| return cfg;
 
     // Try XDG / home directory
-    const home = std.process.getEnvVarOwned(std.heap.page_allocator, "HOME") catch return defaultConfig();
-    defer std.heap.page_allocator.free(home);
+    const env: std.process.Environ = .{ .block = getPosixBlock() };
+    const home = env.getPosix("HOME") orelse return defaultConfig();
     var path_buf: [512]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "{s}/.config/zig-twitter/config.toml", .{home}) catch return defaultConfig();
-    if (loadConfigFromFileIfExists(path)) |cfg| return cfg;
+    if (loadConfigFromFileIfExists(io, path)) |cfg| return cfg;
 
     return defaultConfig();
 }
 
-fn loadConfigFromFileIfExists(path: []const u8) ?Config {
-    const file = std.fs.cwd().openFile(path, .{}) catch return null;
-    defer file.close();
+fn loadConfigFromFileIfExists(io: Io, path: []const u8) ?Config {
     var buf: [8192]u8 = undefined;
-    const len = file.readAll(&buf) catch return null;
-    return loadConfigFromString(buf[0..len]);
+    const contents = Io.Dir.cwd().readFile(io, path, &buf) catch return null;
+    return loadConfigFromString(contents);
 }
 
 // ── TOML helpers ──────────────────────────────────────────────────────
@@ -381,6 +386,6 @@ test "loadConfigFromString: unknown sections and keys are ignored" {
 test "loadConfig: returns defaults when no file exists" {
     // loadConfig will not find config.toml in test cwd/.config
     // This just verifies it doesn't crash and returns defaults
-    const cfg = loadConfig();
+    const cfg = loadConfig(testing.io);
     try testing.expectEqual(@as(u32, 50), cfg.fetch.count);
 }

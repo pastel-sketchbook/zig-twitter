@@ -28,13 +28,22 @@ pub const AuthError = error{
 /// Load cookies from environment variables TWITTER_AUTH_TOKEN and TWITTER_CT0.
 /// Returns null if either variable is missing or empty.
 pub fn loadFromEnv() ?Cookies {
-    const auth_token = std.posix.getenv("TWITTER_AUTH_TOKEN") orelse return null;
-    const ct0 = std.posix.getenv("TWITTER_CT0") orelse return null;
+    const env: std.process.Environ = .{ .block = getPosixBlock() };
+    const auth_token = env.getPosix("TWITTER_AUTH_TOKEN") orelse return null;
+    const ct0 = env.getPosix("TWITTER_CT0") orelse return null;
     if (auth_token.len == 0 or ct0.len == 0) return null;
     return .{
         .auth_token = auth_token,
         .ct0 = ct0,
     };
+}
+
+/// Get the POSIX environment block from the C runtime.
+fn getPosixBlock() std.process.Environ.Block {
+    const c_env = std.c.environ;
+    var env_count: usize = 0;
+    while (c_env[env_count] != null) : (env_count += 1) {}
+    return .{ .slice = c_env[0..env_count :null] };
 }
 
 /// Get cookies, returning an error with a descriptive message if not found.

@@ -78,9 +78,9 @@ pub fn formatTweetDetail(tweet: Tweet, allocator: std.mem.Allocator) ![]const u8
     var bookmarks_buf: [16]u8 = undefined;
     var views_buf: [16]u8 = undefined;
 
-    var list = std.array_list.Managed(u8).init(allocator);
-    errdefer list.deinit();
-    const writer = list.writer();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const writer = &aw.writer;
 
     // Author line
     try writer.print("@{s}{s} ({s})", .{
@@ -130,7 +130,7 @@ pub fn formatTweetDetail(tweet: Tweet, allocator: std.mem.Allocator) ![]const u8
         tweet.id,
     });
 
-    return list.toOwnedSlice();
+    return aw.toOwnedSlice();
 }
 
 fn isYouTubeUrl(url: []const u8) bool {

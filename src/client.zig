@@ -156,7 +156,7 @@ fn isUnreserved(c: u8) bool {
 /// Caller owns the returned memory.
 pub fn percentEncode(allocator: Allocator, input: []const u8) ![]const u8 {
     const hex = "0123456789ABCDEF";
-    var buf: std.ArrayListUnmanaged(u8) = .{};
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
     for (input) |c| {
         if (isUnreserved(c)) {
@@ -176,7 +176,7 @@ pub fn percentEncode(allocator: Allocator, input: []const u8) ![]const u8 {
 pub fn featuresToJson(allocator: Allocator, features: []const constants.FeatureFlag) ![]const u8 {
     // Only include true-valued features in the URL to keep it short.
     // Twitter's API defaults missing features to false.
-    var buf: std.ArrayListUnmanaged(u8) = .{};
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
     try buf.append(allocator, '{');
     var first = true;
@@ -295,7 +295,7 @@ pub fn extractMedia(allocator: Allocator, legacy: json.Value) ![]const TweetMedi
         else => return &.{},
     };
 
-    var result: std.ArrayListUnmanaged(TweetMedia) = .{};
+    var result: std.ArrayListUnmanaged(TweetMedia) = .empty;
     errdefer result.deinit(allocator);
 
     for (arr.items) |media_item| {
@@ -373,7 +373,7 @@ pub fn extractUrls(allocator: Allocator, legacy: json.Value) ![]const []const u8
         else => return &.{},
     };
 
-    var result: std.ArrayListUnmanaged([]const u8) = .{};
+    var result: std.ArrayListUnmanaged([]const u8) = .empty;
     errdefer result.deinit(allocator);
 
     for (arr.items) |item| {
@@ -568,7 +568,7 @@ pub const PaginatedUserResult = struct {
 /// `instructions` should be the JSON array from the response path.
 /// Equivalent to Python `_parse_timeline_response`.
 pub fn parseTimelineEntries(allocator: Allocator, instructions: json.Value) !TimelineParseResult {
-    var tweets: std.ArrayListUnmanaged(Tweet) = .{};
+    var tweets: std.ArrayListUnmanaged(Tweet) = .empty;
     errdefer tweets.deinit(allocator);
     var next_cursor: ?[]const u8 = null;
 
@@ -634,7 +634,7 @@ pub fn parseTimelineEntries(allocator: Allocator, instructions: json.Value) !Tim
 /// Parse user list instructions (followers/following) into UserProfiles and cursor.
 /// Equivalent to Python `_fetch_user_list`'s inner parsing loop.
 pub fn parseUserListEntries(allocator: Allocator, instructions: json.Value) !UserListParseResult {
-    var users: std.ArrayListUnmanaged(UserProfile) = .{};
+    var users: std.ArrayListUnmanaged(UserProfile) = .empty;
     var next_cursor: ?[]const u8 = null;
 
     const inst_arr = switch (instructions) {
@@ -688,7 +688,7 @@ pub const HttpMethod = enum { GET, POST };
 pub fn buildHeaders(allocator: Allocator, cookies: auth_mod.Cookies, method: HttpMethod) ![]const std.http.Header {
     const cookie_header = try cookies.cookieHeader(allocator);
 
-    var headers: std.ArrayListUnmanaged(std.http.Header) = .{};
+    var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
     errdefer headers.deinit(allocator);
 
     try headers.append(allocator, .{ .name = "Authorization", .value = "Bearer " ++ constants.bearer_token });
@@ -744,6 +744,7 @@ pub const ApiResponse = struct {
 pub const TwitterClient = struct {
     cookies: auth_mod.Cookies,
     allocator: Allocator,
+    io: std.Io,
     request_delay_ms: u64,
     max_retries: u32,
     retry_base_delay_ms: u64,
@@ -753,16 +754,17 @@ pub const TwitterClient = struct {
     const absolute_max_count: u32 = 500;
 
     /// Initialize a TwitterClient from cookies and optional rate limit config.
-    pub fn init(allocator: Allocator, cookies: auth_mod.Cookies, rate_limit: ?config.RateLimitConfig) TwitterClient {
+    pub fn init(allocator: Allocator, io: std.Io, cookies: auth_mod.Cookies, rate_limit: ?config.RateLimitConfig) TwitterClient {
         const rl = rate_limit orelse config.RateLimitConfig{};
         return .{
             .cookies = cookies,
             .allocator = allocator,
+            .io = io,
             .request_delay_ms = @intFromFloat(rl.request_delay * 1000.0),
             .max_retries = rl.max_retries,
             .retry_base_delay_ms = @intFromFloat(rl.retry_base_delay * 1000.0),
             .max_count = @min(rl.max_count, absolute_max_count),
-            .http_client = .{ .allocator = allocator },
+            .http_client = .{ .allocator = allocator, .io = io },
         };
     }
 
@@ -807,16 +809,16 @@ pub const TwitterClient = struct {
         variables: json.Value,
         include_features: bool,
     ) ![]const u8 {
-        var body = json.ObjectMap.init(self.allocator);
-        try body.put("variables", variables);
-        try body.put("queryId", .{ .string = operation.fallbackQueryId() });
+        var body = json.ObjectMap.empty;
+        try body.put(self.allocator, "variables", variables);
+        try body.put(self.allocator, "queryId", .{ .string = operation.fallbackQueryId() });
 
         if (include_features) {
-            var features_obj = json.ObjectMap.init(self.allocator);
+            var features_obj = json.ObjectMap.empty;
             for (constants.default_features) |f| {
-                try features_obj.put(f.key, .{ .bool = f.value });
+                try features_obj.put(self.allocator, f.key, .{ .bool = f.value });
             }
-            try body.put("features", .{ .object = features_obj });
+            try body.put(self.allocator, "features", .{ .object = features_obj });
         }
 
         return jsonToCompact(self.allocator, .{ .object = body });
@@ -863,7 +865,7 @@ pub const TwitterClient = struct {
                 // Network-level error
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
-                    std.Thread.sleep(delay * std.time.ns_per_ms);
+                    self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(delay)), .awake) catch {};
                     continue;
                 }
                 return error.NetworkError;
@@ -875,7 +877,7 @@ pub const TwitterClient = struct {
             if (result.status == .too_many_requests) {
                 if (attempt < self.max_retries) {
                     const delay = self.retryDelay(attempt);
-                    std.Thread.sleep(delay * std.time.ns_per_ms);
+                    self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(delay)), .awake) catch {};
                     continue;
                 }
                 return error.RateLimited;
@@ -901,7 +903,7 @@ pub const TwitterClient = struct {
                 if (attempt < self.max_retries) {
                     self.allocator.free(body);
                     const delay = self.retryDelay(attempt);
-                    std.Thread.sleep(delay * std.time.ns_per_ms);
+                    self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(delay)), .awake) catch {};
                     continue;
                 }
                 return error.RateLimited;
@@ -1011,11 +1013,11 @@ pub const TwitterClient = struct {
 
     /// Fetch a user's tweets by user ID.
     pub fn fetchUserTweets(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]Tweet {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("userId", .{ .string = user_id });
-        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
-        try extra.put("withVoice", .{ .bool = true });
-        try extra.put("withV2Timeline", .{ .bool = true });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "userId", .{ .string = user_id });
+        try extra.put(self.allocator, "withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put(self.allocator, "withVoice", .{ .bool = true });
+        try extra.put(self.allocator, "withV2Timeline", .{ .bool = true });
         const result = try self.fetchTimeline(.user_tweets, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1025,12 +1027,12 @@ pub const TwitterClient = struct {
 
     /// Fetch a user's liked tweets by user ID.
     pub fn fetchUserLikes(self: *TwitterClient, user_id: []const u8, count_req: u32) ![]Tweet {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("userId", .{ .string = user_id });
-        try extra.put("includePromotedContent", .{ .bool = false });
-        try extra.put("withClientEventToken", .{ .bool = false });
-        try extra.put("withBirdwatchNotes", .{ .bool = false });
-        try extra.put("withVoice", .{ .bool = true });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "userId", .{ .string = user_id });
+        try extra.put(self.allocator, "includePromotedContent", .{ .bool = false });
+        try extra.put(self.allocator, "withClientEventToken", .{ .bool = false });
+        try extra.put(self.allocator, "withBirdwatchNotes", .{ .bool = false });
+        try extra.put(self.allocator, "withVoice", .{ .bool = true });
         const result = try self.fetchTimeline(.likes, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1041,10 +1043,10 @@ pub const TwitterClient = struct {
 
     /// Search tweets by query.
     pub fn fetchSearch(self: *TwitterClient, query_str: []const u8, count_req: u32, product: []const u8) ![]Tweet {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("rawQuery", .{ .string = query_str });
-        try extra.put("querySource", .{ .string = "typed_query" });
-        try extra.put("product", .{ .string = product });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "rawQuery", .{ .string = query_str });
+        try extra.put(self.allocator, "querySource", .{ .string = "typed_query" });
+        try extra.put(self.allocator, "product", .{ .string = product });
         const result = try self.fetchTimeline(.search_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("search_by_raw_query"), key("search_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1055,22 +1057,22 @@ pub const TwitterClient = struct {
 
     /// Fetch tweet detail (single tweet with replies).
     pub fn fetchTweetDetail(self: *TwitterClient, tweet_id: []const u8, count_req: u32) ![]Tweet {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("focalTweetId", .{ .string = tweet_id });
-        try extra.put("referrer", .{ .string = "tweet" });
-        try extra.put("with_rux_injections", .{ .bool = false });
-        try extra.put("includePromotedContent", .{ .bool = true });
-        try extra.put("rankingMode", .{ .string = "Relevance" });
-        try extra.put("withCommunity", .{ .bool = true });
-        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
-        try extra.put("withBirdwatchNotes", .{ .bool = true });
-        try extra.put("withVoice", .{ .bool = true });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "focalTweetId", .{ .string = tweet_id });
+        try extra.put(self.allocator, "referrer", .{ .string = "tweet" });
+        try extra.put(self.allocator, "with_rux_injections", .{ .bool = false });
+        try extra.put(self.allocator, "includePromotedContent", .{ .bool = true });
+        try extra.put(self.allocator, "rankingMode", .{ .string = "Relevance" });
+        try extra.put(self.allocator, "withCommunity", .{ .bool = true });
+        try extra.put(self.allocator, "withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put(self.allocator, "withBirdwatchNotes", .{ .bool = true });
+        try extra.put(self.allocator, "withVoice", .{ .bool = true });
 
-        var ft = json.ObjectMap.init(self.allocator);
-        try ft.put("withArticleRichContentState", .{ .bool = true });
-        try ft.put("withArticlePlainText", .{ .bool = false });
-        try ft.put("withGrokAnalyze", .{ .bool = false });
-        try ft.put("withDisallowedReplyControls", .{ .bool = false });
+        var ft = json.ObjectMap.empty;
+        try ft.put(self.allocator, "withArticleRichContentState", .{ .bool = true });
+        try ft.put(self.allocator, "withArticlePlainText", .{ .bool = false });
+        try ft.put(self.allocator, "withGrokAnalyze", .{ .bool = false });
+        try ft.put(self.allocator, "withDisallowedReplyControls", .{ .bool = false });
 
         const result = try self.fetchTimeline(.tweet_detail, count_req, .{
             .get_instructions_path = &.{ key("data"), key("threaded_conversation_with_injections_v2"), key("instructions") },
@@ -1084,8 +1086,8 @@ pub const TwitterClient = struct {
 
     /// Fetch a Twitter List's timeline.
     pub fn fetchListTimeline(self: *TwitterClient, list_id: []const u8, count_req: u32) ![]Tweet {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("listId", .{ .string = list_id });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "listId", .{ .string = list_id });
         const result = try self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("list"), key("tweets_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1097,9 +1099,9 @@ pub const TwitterClient = struct {
     /// Fetch a user profile by screen name.
     pub fn fetchUser(self: *TwitterClient, screen_name: []const u8) !UserProfile {
         // UserByScreenName uses a custom features set (smaller than default)
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("screen_name", .{ .string = screen_name });
-        try variables.put("withSafetyModeUserFields", .{ .bool = true });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "screen_name", .{ .string = screen_name });
+        try variables.put(self.allocator, "withSafetyModeUserFields", .{ .bool = true });
 
         // Build custom features JSON for this endpoint
         const user_features: []const constants.FeatureFlag = &.{
@@ -1179,11 +1181,11 @@ pub const TwitterClient = struct {
 
     /// Fetch a user's tweets with cursor support for pagination.
     pub fn fetchUserTweetsWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("userId", .{ .string = user_id });
-        try extra.put("withQuickPromoteEligibilityTweetFields", .{ .bool = true });
-        try extra.put("withVoice", .{ .bool = true });
-        try extra.put("withV2Timeline", .{ .bool = true });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "userId", .{ .string = user_id });
+        try extra.put(self.allocator, "withQuickPromoteEligibilityTweetFields", .{ .bool = true });
+        try extra.put(self.allocator, "withVoice", .{ .bool = true });
+        try extra.put(self.allocator, "withV2Timeline", .{ .bool = true });
         return self.fetchTimeline(.user_tweets, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1193,12 +1195,12 @@ pub const TwitterClient = struct {
 
     /// Fetch a user's liked tweets with cursor support for pagination.
     pub fn fetchUserLikesWithCursor(self: *TwitterClient, user_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("userId", .{ .string = user_id });
-        try extra.put("includePromotedContent", .{ .bool = false });
-        try extra.put("withClientEventToken", .{ .bool = false });
-        try extra.put("withBirdwatchNotes", .{ .bool = false });
-        try extra.put("withVoice", .{ .bool = true });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "userId", .{ .string = user_id });
+        try extra.put(self.allocator, "includePromotedContent", .{ .bool = false });
+        try extra.put(self.allocator, "withClientEventToken", .{ .bool = false });
+        try extra.put(self.allocator, "withBirdwatchNotes", .{ .bool = false });
+        try extra.put(self.allocator, "withVoice", .{ .bool = true });
         return self.fetchTimeline(.likes, count_req, .{
             .get_instructions_path = &.{ key("data"), key("user"), key("result"), key("timeline_v2"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1209,10 +1211,10 @@ pub const TwitterClient = struct {
 
     /// Search tweets with cursor support for pagination.
     pub fn fetchSearchWithCursor(self: *TwitterClient, query_str: []const u8, count_req: u32, product: []const u8, cursor_val: ?[]const u8) !PaginatedTweetResult {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("rawQuery", .{ .string = query_str });
-        try extra.put("querySource", .{ .string = "typed_query" });
-        try extra.put("product", .{ .string = product });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "rawQuery", .{ .string = query_str });
+        try extra.put(self.allocator, "querySource", .{ .string = "typed_query" });
+        try extra.put(self.allocator, "product", .{ .string = product });
         return self.fetchTimeline(.search_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("search_by_raw_query"), key("search_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1223,8 +1225,8 @@ pub const TwitterClient = struct {
 
     /// Fetch a Twitter List's timeline with cursor support for pagination.
     pub fn fetchListTimelineWithCursor(self: *TwitterClient, list_id: []const u8, count_req: u32, cursor_val: ?[]const u8) !PaginatedTweetResult {
-        var extra = json.ObjectMap.init(self.allocator);
-        try extra.put("listId", .{ .string = list_id });
+        var extra = json.ObjectMap.empty;
+        try extra.put(self.allocator, "listId", .{ .string = list_id });
         return self.fetchTimeline(.list_latest_tweets_timeline, count_req, .{
             .get_instructions_path = &.{ key("data"), key("list"), key("tweets_timeline"), key("timeline"), key("instructions") },
             .extra_variables = .{ .object = extra },
@@ -1247,21 +1249,21 @@ pub const TwitterClient = struct {
 
     /// Create a new tweet. Returns the new tweet's ID.
     pub fn createTweet(self: *TwitterClient, text: []const u8, reply_to_id: ?[]const u8) ![]const u8 {
-        var media_obj = json.ObjectMap.init(self.allocator);
-        try media_obj.put("media_entities", .{ .array = json.Array.init(self.allocator) });
-        try media_obj.put("possibly_sensitive", .{ .bool = false });
+        var media_obj = json.ObjectMap.empty;
+        try media_obj.put(self.allocator, "media_entities", .{ .array = json.Array.init(self.allocator) });
+        try media_obj.put(self.allocator, "possibly_sensitive", .{ .bool = false });
 
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_text", .{ .string = text });
-        try variables.put("media", .{ .object = media_obj });
-        try variables.put("semantic_annotation_ids", .{ .array = json.Array.init(self.allocator) });
-        try variables.put("dark_request", .{ .bool = false });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_text", .{ .string = text });
+        try variables.put(self.allocator, "media", .{ .object = media_obj });
+        try variables.put(self.allocator, "semantic_annotation_ids", .{ .array = json.Array.init(self.allocator) });
+        try variables.put(self.allocator, "dark_request", .{ .bool = false });
 
         if (reply_to_id) |rid| {
-            var reply_obj = json.ObjectMap.init(self.allocator);
-            try reply_obj.put("in_reply_to_tweet_id", .{ .string = rid });
-            try reply_obj.put("exclude_reply_user_ids", .{ .array = json.Array.init(self.allocator) });
-            try variables.put("reply", .{ .object = reply_obj });
+            var reply_obj = json.ObjectMap.empty;
+            try reply_obj.put(self.allocator, "in_reply_to_tweet_id", .{ .string = rid });
+            try reply_obj.put(self.allocator, "exclude_reply_user_ids", .{ .array = json.Array.init(self.allocator) });
+            try variables.put(self.allocator, "reply", .{ .object = reply_obj });
         }
 
         const data = try self.graphqlPost(.create_tweet, .{ .object = variables }, true);
@@ -1275,54 +1277,54 @@ pub const TwitterClient = struct {
 
     /// Delete a tweet by ID.
     pub fn deleteTweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
-        try variables.put("dark_request", .{ .bool = false });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
+        try variables.put(self.allocator, "dark_request", .{ .bool = false });
         _ = try self.graphqlPost(.delete_tweet, .{ .object = variables }, false);
     }
 
     /// Like a tweet.
     pub fn likeTweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
         _ = try self.graphqlPost(.favorite_tweet, .{ .object = variables }, false);
     }
 
     /// Unlike a tweet.
     pub fn unlikeTweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
-        try variables.put("dark_request", .{ .bool = false });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
+        try variables.put(self.allocator, "dark_request", .{ .bool = false });
         _ = try self.graphqlPost(.unfavorite_tweet, .{ .object = variables }, false);
     }
 
     /// Retweet a tweet.
     pub fn retweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
-        try variables.put("dark_request", .{ .bool = false });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
+        try variables.put(self.allocator, "dark_request", .{ .bool = false });
         _ = try self.graphqlPost(.create_retweet, .{ .object = variables }, false);
     }
 
     /// Undo a retweet.
     pub fn unretweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("source_tweet_id", .{ .string = tweet_id });
-        try variables.put("dark_request", .{ .bool = false });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "source_tweet_id", .{ .string = tweet_id });
+        try variables.put(self.allocator, "dark_request", .{ .bool = false });
         _ = try self.graphqlPost(.delete_retweet, .{ .object = variables }, false);
     }
 
     /// Bookmark a tweet.
     pub fn bookmarkTweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
         _ = try self.graphqlPost(.create_bookmark, .{ .object = variables }, false);
     }
 
     /// Remove a bookmark.
     pub fn unbookmarkTweet(self: *TwitterClient, tweet_id: []const u8) !void {
-        var variables = json.ObjectMap.init(self.allocator);
-        try variables.put("tweet_id", .{ .string = tweet_id });
+        var variables = json.ObjectMap.empty;
+        try variables.put(self.allocator, "tweet_id", .{ .string = tweet_id });
         _ = try self.graphqlPost(.delete_bookmark, .{ .object = variables }, false);
     }
 
@@ -1349,8 +1351,8 @@ pub const TwitterClient = struct {
         const count = self.capCount(count_req);
         if (count == 0) return .{ .tweets = &.{}, .next_cursor = null };
 
-        var tweets: std.ArrayListUnmanaged(Tweet) = .{};
-        var seen_ids = std.StringHashMapUnmanaged(void){};
+        var tweets: std.ArrayListUnmanaged(Tweet) = .empty;
+        var seen_ids: std.StringHashMapUnmanaged(void) = .empty;
         var cursor: ?[]const u8 = opts.initial_cursor;
 
         // max_attempts prevents infinite loops
@@ -1361,30 +1363,30 @@ pub const TwitterClient = struct {
             attempts += 1;
 
             // Build variables for this page
-            var variables = json.ObjectMap.init(self.allocator);
+            var variables = json.ObjectMap.empty;
             const remaining: u32 = count - @as(u32, @intCast(tweets.items.len));
             const page_count: u32 = @min(remaining + 5, 40);
 
             if (opts.override_base_variables) {
-                try variables.put("count", .{ .integer = @intCast(page_count) });
+                try variables.put(self.allocator, "count", .{ .integer = @intCast(page_count) });
             } else {
-                try variables.put("count", .{ .integer = @intCast(page_count) });
-                try variables.put("includePromotedContent", .{ .bool = false });
-                try variables.put("latestControlAvailable", .{ .bool = true });
-                try variables.put("requestContext", .{ .string = "launch" });
+                try variables.put(self.allocator, "count", .{ .integer = @intCast(page_count) });
+                try variables.put(self.allocator, "includePromotedContent", .{ .bool = false });
+                try variables.put(self.allocator, "latestControlAvailable", .{ .bool = true });
+                try variables.put(self.allocator, "requestContext", .{ .string = "launch" });
             }
 
             // Merge extra variables
             if (opts.extra_variables != .null) {
                 var it = opts.extra_variables.object.iterator();
                 while (it.next()) |entry| {
-                    try variables.put(entry.key_ptr.*, entry.value_ptr.*);
+                    try variables.put(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
                 }
             }
 
             // Add cursor for pagination
             if (cursor) |c| {
-                try variables.put("cursor", .{ .string = c });
+                try variables.put(self.allocator, "cursor", .{ .string = c });
             }
 
             // Execute the request
@@ -1421,7 +1423,7 @@ pub const TwitterClient = struct {
 
             // Rate limit delay between pages
             if (tweets.items.len < count and self.request_delay_ms > 0) {
-                std.Thread.sleep(self.request_delay_ms * std.time.ns_per_ms);
+                self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(self.request_delay_ms)), .awake) catch {};
             }
         }
 
@@ -1446,8 +1448,8 @@ pub const TwitterClient = struct {
         const count = self.capCount(count_req);
         if (count == 0) return .{ .users = &.{}, .next_cursor = null };
 
-        var users: std.ArrayListUnmanaged(UserProfile) = .{};
-        var seen_ids = std.StringHashMapUnmanaged(void){};
+        var users: std.ArrayListUnmanaged(UserProfile) = .empty;
+        var seen_ids: std.StringHashMapUnmanaged(void) = .empty;
         var cursor: ?[]const u8 = initial_cursor;
 
         const max_attempts: u32 = @as(u32, @intFromFloat(@ceil(@as(f64, @floatFromInt(count)) / 20.0))) + 2;
@@ -1456,16 +1458,16 @@ pub const TwitterClient = struct {
         while (users.items.len < count and attempts < max_attempts) {
             attempts += 1;
 
-            var variables = json.ObjectMap.init(self.allocator);
+            var variables = json.ObjectMap.empty;
             const remaining: u32 = count - @as(u32, @intCast(users.items.len));
             const page_count: u32 = @min(remaining + 5, 40);
 
-            try variables.put("userId", .{ .string = user_id });
-            try variables.put("count", .{ .integer = @intCast(page_count) });
-            try variables.put("includePromotedContent", .{ .bool = false });
+            try variables.put(self.allocator, "userId", .{ .string = user_id });
+            try variables.put(self.allocator, "count", .{ .integer = @intCast(page_count) });
+            try variables.put(self.allocator, "includePromotedContent", .{ .bool = false });
 
             if (cursor) |c| {
-                try variables.put("cursor", .{ .string = c });
+                try variables.put(self.allocator, "cursor", .{ .string = c });
             }
 
             const data = try self.graphqlGet(operation, .{ .object = variables }, null);
@@ -1488,7 +1490,7 @@ pub const TwitterClient = struct {
             if (new_count == 0 or cursor == null) break;
 
             if (users.items.len < count and self.request_delay_ms > 0) {
-                std.Thread.sleep(self.request_delay_ms * std.time.ns_per_ms);
+                self.io.sleep(std.Io.Duration.fromMilliseconds(@intCast(self.request_delay_ms)), .awake) catch {};
             }
         }
 
@@ -1505,27 +1507,27 @@ pub const TwitterClient = struct {
 
 fn makeTestObject(alloc: Allocator) !json.Value {
     // Build: {"data": {"home": {"timeline": {"instructions": [{"type": "add"}]}}}, "count": 42}
-    var add_obj = json.ObjectMap.init(alloc);
-    try add_obj.put("type", .{ .string = "add" });
+    var add_obj = json.ObjectMap.empty;
+    try add_obj.put(alloc, "type", .{ .string = "add" });
 
     var instructions = json.Array.init(alloc);
     try instructions.append(.{ .object = add_obj });
 
-    var timeline = json.ObjectMap.init(alloc);
-    try timeline.put("instructions", .{ .array = instructions });
+    var timeline = json.ObjectMap.empty;
+    try timeline.put(alloc, "instructions", .{ .array = instructions });
 
-    var home = json.ObjectMap.init(alloc);
-    try home.put("timeline", .{ .object = timeline });
+    var home = json.ObjectMap.empty;
+    try home.put(alloc, "timeline", .{ .object = timeline });
 
-    var data = json.ObjectMap.init(alloc);
-    try data.put("home", .{ .object = home });
+    var data = json.ObjectMap.empty;
+    try data.put(alloc, "home", .{ .object = home });
 
-    var root = json.ObjectMap.init(alloc);
-    try root.put("data", .{ .object = data });
-    try root.put("count", .{ .integer = 42 });
-    try root.put("name", .{ .string = "test" });
-    try root.put("active", .{ .bool = true });
-    try root.put("rate", .{ .float = 3.14 });
+    var root = json.ObjectMap.empty;
+    try root.put(alloc, "data", .{ .object = data });
+    try root.put(alloc, "count", .{ .integer = 42 });
+    try root.put(alloc, "name", .{ .string = "test" });
+    try root.put(alloc, "active", .{ .bool = true });
+    try root.put(alloc, "rate", .{ .float = 3.14 });
 
     return .{ .object = root };
 }
@@ -1761,9 +1763,9 @@ test "jsonToCompact produces compact output" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var obj = json.ObjectMap.init(alloc);
-    try obj.put("count", .{ .integer = 20 });
-    try obj.put("active", .{ .bool = true });
+    var obj = json.ObjectMap.empty;
+    try obj.put(alloc, "count", .{ .integer = 20 });
+    try obj.put(alloc, "active", .{ .bool = true });
 
     const result = try jsonToCompact(alloc, .{ .object = obj });
     // Should be compact (no spaces around colons/commas)
@@ -1819,9 +1821,9 @@ test "extractCursor returns cursor for Bottom type" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var content = json.ObjectMap.init(alloc);
-    try content.put("cursorType", .{ .string = "Bottom" });
-    try content.put("value", .{ .string = "scroll_cursor_abc123" });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "cursorType", .{ .string = "Bottom" });
+    try content.put(alloc, "value", .{ .string = "scroll_cursor_abc123" });
 
     const cursor = extractCursor(.{ .object = content });
     try testing.expect(cursor != null);
@@ -1833,9 +1835,9 @@ test "extractCursor returns null for Top cursor type" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var content = json.ObjectMap.init(alloc);
-    try content.put("cursorType", .{ .string = "Top" });
-    try content.put("value", .{ .string = "some_value" });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "cursorType", .{ .string = "Top" });
+    try content.put(alloc, "value", .{ .string = "some_value" });
 
     const cursor = extractCursor(.{ .object = content });
     try testing.expect(cursor == null);
@@ -1846,8 +1848,8 @@ test "extractCursor returns null for missing cursorType" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var content = json.ObjectMap.init(alloc);
-    try content.put("value", .{ .string = "some_value" });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "value", .{ .string = "some_value" });
 
     const cursor = extractCursor(.{ .object = content });
     try testing.expect(cursor == null);
@@ -1863,14 +1865,14 @@ test "extractAuthor from legacy data" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("rest_id", .{ .string = "12345" });
-    try user_data.put("is_blue_verified", .{ .bool = true });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "rest_id", .{ .string = "12345" });
+    try user_data.put(alloc, "is_blue_verified", .{ .bool = true });
 
-    var user_legacy = json.ObjectMap.init(alloc);
-    try user_legacy.put("name", .{ .string = "John Doe" });
-    try user_legacy.put("screen_name", .{ .string = "johndoe" });
-    try user_legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/john.jpg" });
+    var user_legacy = json.ObjectMap.empty;
+    try user_legacy.put(alloc, "name", .{ .string = "John Doe" });
+    try user_legacy.put(alloc, "screen_name", .{ .string = "johndoe" });
+    try user_legacy.put(alloc, "profile_image_url_https", .{ .string = "https://pbs.twimg.com/john.jpg" });
 
     const author = extractAuthor(.{ .object = user_data }, .{ .object = user_legacy });
     try testing.expectEqualStrings("12345", author.id);
@@ -1885,17 +1887,17 @@ test "extractAuthor prefers core over legacy" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var core = json.ObjectMap.init(alloc);
-    try core.put("name", .{ .string = "CoreName" });
-    try core.put("screen_name", .{ .string = "core_handle" });
+    var core = json.ObjectMap.empty;
+    try core.put(alloc, "name", .{ .string = "CoreName" });
+    try core.put(alloc, "screen_name", .{ .string = "core_handle" });
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("rest_id", .{ .string = "999" });
-    try user_data.put("core", .{ .object = core });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "rest_id", .{ .string = "999" });
+    try user_data.put(alloc, "core", .{ .object = core });
 
-    var user_legacy = json.ObjectMap.init(alloc);
-    try user_legacy.put("name", .{ .string = "LegacyName" });
-    try user_legacy.put("screen_name", .{ .string = "legacy_handle" });
+    var user_legacy = json.ObjectMap.empty;
+    try user_legacy.put(alloc, "name", .{ .string = "LegacyName" });
+    try user_legacy.put(alloc, "screen_name", .{ .string = "legacy_handle" });
 
     const author = extractAuthor(.{ .object = user_data }, .{ .object = user_legacy });
     try testing.expectEqualStrings("CoreName", author.name);
@@ -1916,23 +1918,23 @@ test "extractMedia with photo" {
     const alloc = arena.allocator();
 
     // Build: {"extended_entities": {"media": [{"type": "photo", "media_url_https": "https://pic.jpg", "original_info": {"width": 800, "height": 600}}]}}
-    var original_info = json.ObjectMap.init(alloc);
-    try original_info.put("width", .{ .integer = 800 });
-    try original_info.put("height", .{ .integer = 600 });
+    var original_info = json.ObjectMap.empty;
+    try original_info.put(alloc, "width", .{ .integer = 800 });
+    try original_info.put(alloc, "height", .{ .integer = 600 });
 
-    var media_item = json.ObjectMap.init(alloc);
-    try media_item.put("type", .{ .string = "photo" });
-    try media_item.put("media_url_https", .{ .string = "https://pic.jpg" });
-    try media_item.put("original_info", .{ .object = original_info });
+    var media_item = json.ObjectMap.empty;
+    try media_item.put(alloc, "type", .{ .string = "photo" });
+    try media_item.put(alloc, "media_url_https", .{ .string = "https://pic.jpg" });
+    try media_item.put(alloc, "original_info", .{ .object = original_info });
 
     var media_arr = json.Array.init(alloc);
     try media_arr.append(.{ .object = media_item });
 
-    var ext_entities = json.ObjectMap.init(alloc);
-    try ext_entities.put("media", .{ .array = media_arr });
+    var ext_entities = json.ObjectMap.empty;
+    try ext_entities.put(alloc, "media", .{ .array = media_arr });
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("extended_entities", .{ .object = ext_entities });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "extended_entities", .{ .object = ext_entities });
 
     const media = try extractMedia(alloc, .{ .object = legacy });
     try testing.expectEqual(@as(usize, 1), media.len);
@@ -1948,41 +1950,41 @@ test "extractMedia with video selects best bitrate" {
     const alloc = arena.allocator();
 
     // Build video with two MP4 variants of different bitrates
-    var variant_low = json.ObjectMap.init(alloc);
-    try variant_low.put("content_type", .{ .string = "video/mp4" });
-    try variant_low.put("bitrate", .{ .integer = 256000 });
-    try variant_low.put("url", .{ .string = "https://video-low.mp4" });
+    var variant_low = json.ObjectMap.empty;
+    try variant_low.put(alloc, "content_type", .{ .string = "video/mp4" });
+    try variant_low.put(alloc, "bitrate", .{ .integer = 256000 });
+    try variant_low.put(alloc, "url", .{ .string = "https://video-low.mp4" });
 
-    var variant_high = json.ObjectMap.init(alloc);
-    try variant_high.put("content_type", .{ .string = "video/mp4" });
-    try variant_high.put("bitrate", .{ .integer = 2176000 });
-    try variant_high.put("url", .{ .string = "https://video-high.mp4" });
+    var variant_high = json.ObjectMap.empty;
+    try variant_high.put(alloc, "content_type", .{ .string = "video/mp4" });
+    try variant_high.put(alloc, "bitrate", .{ .integer = 2176000 });
+    try variant_high.put(alloc, "url", .{ .string = "https://video-high.mp4" });
 
-    var variant_m3u8 = json.ObjectMap.init(alloc);
-    try variant_m3u8.put("content_type", .{ .string = "application/x-mpegURL" });
-    try variant_m3u8.put("url", .{ .string = "https://video.m3u8" });
+    var variant_m3u8 = json.ObjectMap.empty;
+    try variant_m3u8.put(alloc, "content_type", .{ .string = "application/x-mpegURL" });
+    try variant_m3u8.put(alloc, "url", .{ .string = "https://video.m3u8" });
 
     var variants = json.Array.init(alloc);
     try variants.append(.{ .object = variant_low });
     try variants.append(.{ .object = variant_m3u8 });
     try variants.append(.{ .object = variant_high });
 
-    var video_info = json.ObjectMap.init(alloc);
-    try video_info.put("variants", .{ .array = variants });
+    var video_info = json.ObjectMap.empty;
+    try video_info.put(alloc, "variants", .{ .array = variants });
 
-    var media_item = json.ObjectMap.init(alloc);
-    try media_item.put("type", .{ .string = "video" });
-    try media_item.put("video_info", .{ .object = video_info });
-    try media_item.put("media_url_https", .{ .string = "https://fallback.jpg" });
+    var media_item = json.ObjectMap.empty;
+    try media_item.put(alloc, "type", .{ .string = "video" });
+    try media_item.put(alloc, "video_info", .{ .object = video_info });
+    try media_item.put(alloc, "media_url_https", .{ .string = "https://fallback.jpg" });
 
     var media_arr = json.Array.init(alloc);
     try media_arr.append(.{ .object = media_item });
 
-    var ext_entities = json.ObjectMap.init(alloc);
-    try ext_entities.put("media", .{ .array = media_arr });
+    var ext_entities = json.ObjectMap.empty;
+    try ext_entities.put(alloc, "media", .{ .array = media_arr });
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("extended_entities", .{ .object = ext_entities });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "extended_entities", .{ .object = ext_entities });
 
     const media = try extractMedia(alloc, .{ .object = legacy });
     try testing.expectEqual(@as(usize, 1), media.len);
@@ -1995,8 +1997,8 @@ test "extractMedia returns empty for missing extended_entities" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("full_text", .{ .string = "no media" });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "full_text", .{ .string = "no media" });
 
     const media = try extractMedia(alloc, .{ .object = legacy });
     try testing.expectEqual(@as(usize, 0), media.len);
@@ -2016,22 +2018,22 @@ test "extractUrls extracts expanded URLs" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var url1 = json.ObjectMap.init(alloc);
-    try url1.put("expanded_url", .{ .string = "https://example.com/article" });
-    try url1.put("url", .{ .string = "https://t.co/abc" });
+    var url1 = json.ObjectMap.empty;
+    try url1.put(alloc, "expanded_url", .{ .string = "https://example.com/article" });
+    try url1.put(alloc, "url", .{ .string = "https://t.co/abc" });
 
-    var url2 = json.ObjectMap.init(alloc);
-    try url2.put("expanded_url", .{ .string = "https://github.com/repo" });
+    var url2 = json.ObjectMap.empty;
+    try url2.put(alloc, "expanded_url", .{ .string = "https://github.com/repo" });
 
     var urls_arr = json.Array.init(alloc);
     try urls_arr.append(.{ .object = url1 });
     try urls_arr.append(.{ .object = url2 });
 
-    var entities = json.ObjectMap.init(alloc);
-    try entities.put("urls", .{ .array = urls_arr });
+    var entities = json.ObjectMap.empty;
+    try entities.put(alloc, "urls", .{ .array = urls_arr });
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("entities", .{ .object = entities });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "entities", .{ .object = entities });
 
     const urls = try extractUrls(alloc, .{ .object = legacy });
     try testing.expectEqual(@as(usize, 2), urls.len);
@@ -2053,42 +2055,42 @@ test "extractUrls returns empty for no URLs" {
 /// Helper to build a minimal tweet result JSON for testing.
 fn buildMinimalTweetResult(alloc: Allocator) !json.Value {
     // Build legacy
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("full_text", .{ .string = "Hello from Zig!" });
-    try legacy.put("favorite_count", .{ .integer = 42 });
-    try legacy.put("retweet_count", .{ .integer = 10 });
-    try legacy.put("reply_count", .{ .integer = 5 });
-    try legacy.put("quote_count", .{ .integer = 2 });
-    try legacy.put("bookmark_count", .{ .integer = 1 });
-    try legacy.put("created_at", .{ .string = "Mon Jan 01 00:00:00 +0000 2024" });
-    try legacy.put("lang", .{ .string = "en" });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "full_text", .{ .string = "Hello from Zig!" });
+    try legacy.put(alloc, "favorite_count", .{ .integer = 42 });
+    try legacy.put(alloc, "retweet_count", .{ .integer = 10 });
+    try legacy.put(alloc, "reply_count", .{ .integer = 5 });
+    try legacy.put(alloc, "quote_count", .{ .integer = 2 });
+    try legacy.put(alloc, "bookmark_count", .{ .integer = 1 });
+    try legacy.put(alloc, "created_at", .{ .string = "Mon Jan 01 00:00:00 +0000 2024" });
+    try legacy.put(alloc, "lang", .{ .string = "en" });
 
     // Build user
-    var user_legacy = json.ObjectMap.init(alloc);
-    try user_legacy.put("name", .{ .string = "Test User" });
-    try user_legacy.put("screen_name", .{ .string = "testuser" });
-    try user_legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/test.jpg" });
+    var user_legacy = json.ObjectMap.empty;
+    try user_legacy.put(alloc, "name", .{ .string = "Test User" });
+    try user_legacy.put(alloc, "screen_name", .{ .string = "testuser" });
+    try user_legacy.put(alloc, "profile_image_url_https", .{ .string = "https://pbs.twimg.com/test.jpg" });
 
-    var user_result = json.ObjectMap.init(alloc);
-    try user_result.put("rest_id", .{ .string = "111" });
-    try user_result.put("legacy", .{ .object = user_legacy });
+    var user_result = json.ObjectMap.empty;
+    try user_result.put(alloc, "rest_id", .{ .string = "111" });
+    try user_result.put(alloc, "legacy", .{ .object = user_legacy });
 
-    var user_results = json.ObjectMap.init(alloc);
-    try user_results.put("result", .{ .object = user_result });
+    var user_results = json.ObjectMap.empty;
+    try user_results.put(alloc, "result", .{ .object = user_result });
 
-    var core = json.ObjectMap.init(alloc);
-    try core.put("user_results", .{ .object = user_results });
+    var core = json.ObjectMap.empty;
+    try core.put(alloc, "user_results", .{ .object = user_results });
 
     // Build views
-    var views = json.ObjectMap.init(alloc);
-    try views.put("count", .{ .string = "1000" });
+    var views = json.ObjectMap.empty;
+    try views.put(alloc, "count", .{ .string = "1000" });
 
     // Build root result
-    var result = json.ObjectMap.init(alloc);
-    try result.put("rest_id", .{ .string = "tweet123" });
-    try result.put("legacy", .{ .object = legacy });
-    try result.put("core", .{ .object = core });
-    try result.put("views", .{ .object = views });
+    var result = json.ObjectMap.empty;
+    try result.put(alloc, "rest_id", .{ .string = "tweet123" });
+    try result.put(alloc, "legacy", .{ .object = legacy });
+    try result.put(alloc, "core", .{ .object = core });
+    try result.put(alloc, "views", .{ .object = views });
 
     return .{ .object = result };
 }
@@ -2127,9 +2129,9 @@ test "parseTweetResult handles TweetWithVisibilityResults wrapper" {
     const inner = try buildMinimalTweetResult(alloc);
 
     // Wrap in TweetWithVisibilityResults
-    var wrapper = json.ObjectMap.init(alloc);
-    try wrapper.put("__typename", .{ .string = "TweetWithVisibilityResults" });
-    try wrapper.put("tweet", inner);
+    var wrapper = json.ObjectMap.empty;
+    try wrapper.put(alloc, "__typename", .{ .string = "TweetWithVisibilityResults" });
+    try wrapper.put(alloc, "tweet", inner);
 
     const tweet = try parseTweetResult(alloc, .{ .object = wrapper }, 0);
     try testing.expect(tweet != null);
@@ -2141,8 +2143,8 @@ test "parseTweetResult returns null for TweetTombstone" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var tombstone = json.ObjectMap.init(alloc);
-    try tombstone.put("__typename", .{ .string = "TweetTombstone" });
+    var tombstone = json.ObjectMap.empty;
+    try tombstone.put(alloc, "__typename", .{ .string = "TweetTombstone" });
 
     const tweet = try parseTweetResult(alloc, .{ .object = tombstone }, 0);
     try testing.expect(tweet == null);
@@ -2153,8 +2155,8 @@ test "parseTweetResult returns null for missing legacy/core" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var result = json.ObjectMap.init(alloc);
-    try result.put("rest_id", .{ .string = "123" });
+    var result = json.ObjectMap.empty;
+    try result.put(alloc, "rest_id", .{ .string = "123" });
     // No legacy or core
 
     const tweet = try parseTweetResult(alloc, .{ .object = result }, 0);
@@ -2177,71 +2179,71 @@ test "parseTweetResult handles retweet" {
     const alloc = arena.allocator();
 
     // Build the original tweet (the one being retweeted)
-    var orig_legacy = json.ObjectMap.init(alloc);
-    try orig_legacy.put("full_text", .{ .string = "Original tweet text" });
-    try orig_legacy.put("favorite_count", .{ .integer = 100 });
-    try orig_legacy.put("retweet_count", .{ .integer = 50 });
-    try orig_legacy.put("reply_count", .{ .integer = 0 });
-    try orig_legacy.put("quote_count", .{ .integer = 0 });
-    try orig_legacy.put("bookmark_count", .{ .integer = 0 });
-    try orig_legacy.put("created_at", .{ .string = "2024-01-01" });
-    try orig_legacy.put("lang", .{ .string = "en" });
+    var orig_legacy = json.ObjectMap.empty;
+    try orig_legacy.put(alloc, "full_text", .{ .string = "Original tweet text" });
+    try orig_legacy.put(alloc, "favorite_count", .{ .integer = 100 });
+    try orig_legacy.put(alloc, "retweet_count", .{ .integer = 50 });
+    try orig_legacy.put(alloc, "reply_count", .{ .integer = 0 });
+    try orig_legacy.put(alloc, "quote_count", .{ .integer = 0 });
+    try orig_legacy.put(alloc, "bookmark_count", .{ .integer = 0 });
+    try orig_legacy.put(alloc, "created_at", .{ .string = "2024-01-01" });
+    try orig_legacy.put(alloc, "lang", .{ .string = "en" });
 
-    var orig_user_legacy = json.ObjectMap.init(alloc);
-    try orig_user_legacy.put("name", .{ .string = "Original Author" });
-    try orig_user_legacy.put("screen_name", .{ .string = "original" });
+    var orig_user_legacy = json.ObjectMap.empty;
+    try orig_user_legacy.put(alloc, "name", .{ .string = "Original Author" });
+    try orig_user_legacy.put(alloc, "screen_name", .{ .string = "original" });
 
-    var orig_user_result = json.ObjectMap.init(alloc);
-    try orig_user_result.put("rest_id", .{ .string = "222" });
-    try orig_user_result.put("legacy", .{ .object = orig_user_legacy });
+    var orig_user_result = json.ObjectMap.empty;
+    try orig_user_result.put(alloc, "rest_id", .{ .string = "222" });
+    try orig_user_result.put(alloc, "legacy", .{ .object = orig_user_legacy });
 
-    var orig_user_results = json.ObjectMap.init(alloc);
-    try orig_user_results.put("result", .{ .object = orig_user_result });
+    var orig_user_results = json.ObjectMap.empty;
+    try orig_user_results.put(alloc, "result", .{ .object = orig_user_result });
 
-    var orig_core = json.ObjectMap.init(alloc);
-    try orig_core.put("user_results", .{ .object = orig_user_results });
+    var orig_core = json.ObjectMap.empty;
+    try orig_core.put(alloc, "user_results", .{ .object = orig_user_results });
 
-    var orig_tweet = json.ObjectMap.init(alloc);
-    try orig_tweet.put("rest_id", .{ .string = "orig_tweet_456" });
-    try orig_tweet.put("legacy", .{ .object = orig_legacy });
-    try orig_tweet.put("core", .{ .object = orig_core });
+    var orig_tweet = json.ObjectMap.empty;
+    try orig_tweet.put(alloc, "rest_id", .{ .string = "orig_tweet_456" });
+    try orig_tweet.put(alloc, "legacy", .{ .object = orig_legacy });
+    try orig_tweet.put(alloc, "core", .{ .object = orig_core });
 
     // Build the retweeted_status_result in the outer legacy
-    var rt_status_result = json.ObjectMap.init(alloc);
-    try rt_status_result.put("result", .{ .object = orig_tweet });
+    var rt_status_result = json.ObjectMap.empty;
+    try rt_status_result.put(alloc, "result", .{ .object = orig_tweet });
 
     // Build the retweeter
-    var rt_user_legacy = json.ObjectMap.init(alloc);
-    try rt_user_legacy.put("name", .{ .string = "Retweeter" });
-    try rt_user_legacy.put("screen_name", .{ .string = "retweeter" });
+    var rt_user_legacy = json.ObjectMap.empty;
+    try rt_user_legacy.put(alloc, "name", .{ .string = "Retweeter" });
+    try rt_user_legacy.put(alloc, "screen_name", .{ .string = "retweeter" });
 
-    var rt_user_result = json.ObjectMap.init(alloc);
-    try rt_user_result.put("rest_id", .{ .string = "333" });
-    try rt_user_result.put("legacy", .{ .object = rt_user_legacy });
+    var rt_user_result = json.ObjectMap.empty;
+    try rt_user_result.put(alloc, "rest_id", .{ .string = "333" });
+    try rt_user_result.put(alloc, "legacy", .{ .object = rt_user_legacy });
 
-    var rt_user_results = json.ObjectMap.init(alloc);
-    try rt_user_results.put("result", .{ .object = rt_user_result });
+    var rt_user_results = json.ObjectMap.empty;
+    try rt_user_results.put(alloc, "result", .{ .object = rt_user_result });
 
-    var rt_core = json.ObjectMap.init(alloc);
-    try rt_core.put("user_results", .{ .object = rt_user_results });
+    var rt_core = json.ObjectMap.empty;
+    try rt_core.put(alloc, "user_results", .{ .object = rt_user_results });
 
     // Build outer legacy with retweeted_status_result
-    var outer_legacy = json.ObjectMap.init(alloc);
-    try outer_legacy.put("full_text", .{ .string = "RT @original: Original tweet text" });
-    try outer_legacy.put("retweeted_status_result", .{ .object = rt_status_result });
-    try outer_legacy.put("favorite_count", .{ .integer = 0 });
-    try outer_legacy.put("retweet_count", .{ .integer = 0 });
-    try outer_legacy.put("reply_count", .{ .integer = 0 });
-    try outer_legacy.put("quote_count", .{ .integer = 0 });
-    try outer_legacy.put("bookmark_count", .{ .integer = 0 });
-    try outer_legacy.put("created_at", .{ .string = "2024-01-02" });
-    try outer_legacy.put("lang", .{ .string = "en" });
+    var outer_legacy = json.ObjectMap.empty;
+    try outer_legacy.put(alloc, "full_text", .{ .string = "RT @original: Original tweet text" });
+    try outer_legacy.put(alloc, "retweeted_status_result", .{ .object = rt_status_result });
+    try outer_legacy.put(alloc, "favorite_count", .{ .integer = 0 });
+    try outer_legacy.put(alloc, "retweet_count", .{ .integer = 0 });
+    try outer_legacy.put(alloc, "reply_count", .{ .integer = 0 });
+    try outer_legacy.put(alloc, "quote_count", .{ .integer = 0 });
+    try outer_legacy.put(alloc, "bookmark_count", .{ .integer = 0 });
+    try outer_legacy.put(alloc, "created_at", .{ .string = "2024-01-02" });
+    try outer_legacy.put(alloc, "lang", .{ .string = "en" });
 
     // Build outer tweet
-    var outer_tweet = json.ObjectMap.init(alloc);
-    try outer_tweet.put("rest_id", .{ .string = "rt_tweet_789" });
-    try outer_tweet.put("legacy", .{ .object = outer_legacy });
-    try outer_tweet.put("core", .{ .object = rt_core });
+    var outer_tweet = json.ObjectMap.empty;
+    try outer_tweet.put(alloc, "rest_id", .{ .string = "rt_tweet_789" });
+    try outer_tweet.put(alloc, "legacy", .{ .object = outer_legacy });
+    try outer_tweet.put(alloc, "core", .{ .object = rt_core });
 
     const tweet = try parseTweetResult(alloc, .{ .object = outer_tweet }, 0);
     try testing.expect(tweet != null);
@@ -2262,22 +2264,22 @@ test "parseUserResult parses basic user" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("name", .{ .string = "Jane Doe" });
-    try legacy.put("screen_name", .{ .string = "janedoe" });
-    try legacy.put("description", .{ .string = "Software engineer" });
-    try legacy.put("location", .{ .string = "San Francisco" });
-    try legacy.put("followers_count", .{ .integer = 5000 });
-    try legacy.put("friends_count", .{ .integer = 200 });
-    try legacy.put("statuses_count", .{ .integer = 1000 });
-    try legacy.put("favourites_count", .{ .integer = 3000 });
-    try legacy.put("profile_image_url_https", .{ .string = "https://pbs.twimg.com/jane.jpg" });
-    try legacy.put("created_at", .{ .string = "2015-01-01" });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "name", .{ .string = "Jane Doe" });
+    try legacy.put(alloc, "screen_name", .{ .string = "janedoe" });
+    try legacy.put(alloc, "description", .{ .string = "Software engineer" });
+    try legacy.put(alloc, "location", .{ .string = "San Francisco" });
+    try legacy.put(alloc, "followers_count", .{ .integer = 5000 });
+    try legacy.put(alloc, "friends_count", .{ .integer = 200 });
+    try legacy.put(alloc, "statuses_count", .{ .integer = 1000 });
+    try legacy.put(alloc, "favourites_count", .{ .integer = 3000 });
+    try legacy.put(alloc, "profile_image_url_https", .{ .string = "https://pbs.twimg.com/jane.jpg" });
+    try legacy.put(alloc, "created_at", .{ .string = "2015-01-01" });
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("rest_id", .{ .string = "user100" });
-    try user_data.put("is_blue_verified", .{ .bool = true });
-    try user_data.put("legacy", .{ .object = legacy });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "rest_id", .{ .string = "user100" });
+    try user_data.put(alloc, "is_blue_verified", .{ .bool = true });
+    try user_data.put(alloc, "legacy", .{ .object = legacy });
 
     const user = parseUserResult(.{ .object = user_data });
     try testing.expect(user != null);
@@ -2301,8 +2303,8 @@ test "parseUserResult returns null for UserUnavailable" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("__typename", .{ .string = "UserUnavailable" });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "__typename", .{ .string = "UserUnavailable" });
 
     const user = parseUserResult(.{ .object = user_data });
     try testing.expect(user == null);
@@ -2313,8 +2315,8 @@ test "parseUserResult returns null for missing legacy" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("rest_id", .{ .string = "123" });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "rest_id", .{ .string = "123" });
     // No legacy object
 
     const user = parseUserResult(.{ .object = user_data });
@@ -2327,26 +2329,26 @@ test "parseUserResult extracts expanded URL from entities" {
     const alloc = arena.allocator();
 
     // Build entities.url.urls[0].expanded_url
-    var url_obj = json.ObjectMap.init(alloc);
-    try url_obj.put("expanded_url", .{ .string = "https://jane.dev" });
+    var url_obj = json.ObjectMap.empty;
+    try url_obj.put(alloc, "expanded_url", .{ .string = "https://jane.dev" });
 
     var urls_arr = json.Array.init(alloc);
     try urls_arr.append(.{ .object = url_obj });
 
-    var url_container = json.ObjectMap.init(alloc);
-    try url_container.put("urls", .{ .array = urls_arr });
+    var url_container = json.ObjectMap.empty;
+    try url_container.put(alloc, "urls", .{ .array = urls_arr });
 
-    var entities = json.ObjectMap.init(alloc);
-    try entities.put("url", .{ .object = url_container });
+    var entities = json.ObjectMap.empty;
+    try entities.put(alloc, "url", .{ .object = url_container });
 
-    var legacy = json.ObjectMap.init(alloc);
-    try legacy.put("name", .{ .string = "Jane" });
-    try legacy.put("screen_name", .{ .string = "jane" });
-    try legacy.put("entities", .{ .object = entities });
+    var legacy = json.ObjectMap.empty;
+    try legacy.put(alloc, "name", .{ .string = "Jane" });
+    try legacy.put(alloc, "screen_name", .{ .string = "jane" });
+    try legacy.put(alloc, "entities", .{ .object = entities });
 
-    var user_data = json.ObjectMap.init(alloc);
-    try user_data.put("rest_id", .{ .string = "456" });
-    try user_data.put("legacy", .{ .object = legacy });
+    var user_data = json.ObjectMap.empty;
+    try user_data.put(alloc, "rest_id", .{ .string = "456" });
+    try user_data.put(alloc, "legacy", .{ .object = legacy });
 
     const user = parseUserResult(.{ .object = user_data });
     try testing.expect(user != null);
@@ -2357,28 +2359,28 @@ test "parseUserResult extracts expanded URL from entities" {
 
 /// Helper to build a timeline entry wrapping a tweet result.
 fn buildTimelineEntry(alloc: Allocator, tweet_result: json.Value) !json.Value {
-    var tweet_results = json.ObjectMap.init(alloc);
-    try tweet_results.put("result", tweet_result);
+    var tweet_results = json.ObjectMap.empty;
+    try tweet_results.put(alloc, "result", tweet_result);
 
-    var item_content = json.ObjectMap.init(alloc);
-    try item_content.put("tweet_results", .{ .object = tweet_results });
+    var item_content = json.ObjectMap.empty;
+    try item_content.put(alloc, "tweet_results", .{ .object = tweet_results });
 
-    var content = json.ObjectMap.init(alloc);
-    try content.put("itemContent", .{ .object = item_content });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "itemContent", .{ .object = item_content });
 
-    var entry = json.ObjectMap.init(alloc);
-    try entry.put("content", .{ .object = content });
+    var entry = json.ObjectMap.empty;
+    try entry.put(alloc, "content", .{ .object = content });
     return .{ .object = entry };
 }
 
 /// Helper to build a cursor entry.
 fn buildCursorEntry(alloc: Allocator, cursor_type: []const u8, value: []const u8) !json.Value {
-    var content = json.ObjectMap.init(alloc);
-    try content.put("cursorType", .{ .string = cursor_type });
-    try content.put("value", .{ .string = value });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "cursorType", .{ .string = cursor_type });
+    try content.put(alloc, "value", .{ .string = value });
 
-    var entry = json.ObjectMap.init(alloc);
-    try entry.put("content", .{ .object = content });
+    var entry = json.ObjectMap.empty;
+    try entry.put(alloc, "content", .{ .object = content });
     return .{ .object = entry };
 }
 
@@ -2395,8 +2397,8 @@ test "parseTimelineEntries parses tweets and cursor" {
     try entries.append(tweet_entry);
     try entries.append(cursor_entry);
 
-    var instruction = json.ObjectMap.init(alloc);
-    try instruction.put("entries", .{ .array = entries });
+    var instruction = json.ObjectMap.empty;
+    try instruction.put(alloc, "entries", .{ .array = entries });
 
     var instructions = json.Array.init(alloc);
     try instructions.append(.{ .object = instruction });
@@ -2426,33 +2428,33 @@ test "parseTimelineEntries handles nested items (conversation modules)" {
     const tweet_result = try buildMinimalTweetResult(alloc);
 
     // Build nested item: {item: {itemContent: {tweet_results: {result: ...}}}}
-    var tweet_results = json.ObjectMap.init(alloc);
-    try tweet_results.put("result", tweet_result);
+    var tweet_results = json.ObjectMap.empty;
+    try tweet_results.put(alloc, "result", tweet_result);
 
-    var item_content = json.ObjectMap.init(alloc);
-    try item_content.put("tweet_results", .{ .object = tweet_results });
+    var item_content = json.ObjectMap.empty;
+    try item_content.put(alloc, "tweet_results", .{ .object = tweet_results });
 
-    var item = json.ObjectMap.init(alloc);
-    try item.put("itemContent", .{ .object = item_content });
+    var item = json.ObjectMap.empty;
+    try item.put(alloc, "itemContent", .{ .object = item_content });
 
-    var nested_item = json.ObjectMap.init(alloc);
-    try nested_item.put("item", .{ .object = item });
+    var nested_item = json.ObjectMap.empty;
+    try nested_item.put(alloc, "item", .{ .object = item });
 
     var nested_items = json.Array.init(alloc);
     try nested_items.append(.{ .object = nested_item });
 
     // Build content with items array
-    var content = json.ObjectMap.init(alloc);
-    try content.put("items", .{ .array = nested_items });
+    var content = json.ObjectMap.empty;
+    try content.put(alloc, "items", .{ .array = nested_items });
 
-    var entry = json.ObjectMap.init(alloc);
-    try entry.put("content", .{ .object = content });
+    var entry = json.ObjectMap.empty;
+    try entry.put(alloc, "content", .{ .object = content });
 
     var entries = json.Array.init(alloc);
     try entries.append(.{ .object = entry });
 
-    var instruction = json.ObjectMap.init(alloc);
-    try instruction.put("entries", .{ .array = entries });
+    var instruction = json.ObjectMap.empty;
+    try instruction.put(alloc, "entries", .{ .array = entries });
 
     var instructions = json.Array.init(alloc);
     try instructions.append(.{ .object = instruction });
@@ -2533,7 +2535,7 @@ test "TwitterClient.init uses default rate limits" {
         .auth_token = "tok",
         .ct0 = "csrf",
     };
-    const client = TwitterClient.init(testing.allocator, cookies, null);
+    const client = TwitterClient.init(testing.allocator, testing.io, cookies, null);
     try testing.expectEqual(@as(u64, 2500), client.request_delay_ms);
     try testing.expectEqual(@as(u32, 3), client.max_retries);
     try testing.expectEqual(@as(u64, 5000), client.retry_base_delay_ms);
@@ -2551,7 +2553,7 @@ test "TwitterClient.init respects custom rate limits" {
         .retry_base_delay = 10.0,
         .max_count = 100,
     };
-    const client = TwitterClient.init(testing.allocator, cookies, rl);
+    const client = TwitterClient.init(testing.allocator, testing.io, cookies, rl);
     try testing.expectEqual(@as(u64, 1000), client.request_delay_ms);
     try testing.expectEqual(@as(u32, 5), client.max_retries);
     try testing.expectEqual(@as(u64, 10000), client.retry_base_delay_ms);
@@ -2563,7 +2565,7 @@ test "TwitterClient.capCount enforces max" {
         .auth_token = "tok",
         .ct0 = "csrf",
     };
-    const client = TwitterClient.init(testing.allocator, cookies, null);
+    const client = TwitterClient.init(testing.allocator, testing.io, cookies, null);
     try testing.expectEqual(@as(u32, 50), client.capCount(50));
     try testing.expectEqual(@as(u32, 200), client.capCount(999));
     try testing.expectEqual(@as(u32, 0), client.capCount(0));
@@ -2578,10 +2580,10 @@ test "TwitterClient.buildGetUrl produces valid URL" {
         .auth_token = "tok",
         .ct0 = "csrf",
     };
-    const client = TwitterClient.init(alloc, cookies, null);
+    const client = TwitterClient.init(alloc, testing.io, cookies, null);
 
-    var variables = json.ObjectMap.init(alloc);
-    try variables.put("count", .{ .integer = 20 });
+    var variables = json.ObjectMap.empty;
+    try variables.put(alloc, "count", .{ .integer = 20 });
 
     const url = try client.buildGetUrl(.home_timeline, .{ .object = variables }, null);
     try testing.expect(std.mem.startsWith(u8, url, "https://x.com/i/api/graphql/"));
@@ -2599,10 +2601,10 @@ test "TwitterClient.buildPostBody includes queryId and features" {
         .auth_token = "tok",
         .ct0 = "csrf",
     };
-    const client = TwitterClient.init(alloc, cookies, null);
+    const client = TwitterClient.init(alloc, testing.io, cookies, null);
 
-    var variables = json.ObjectMap.init(alloc);
-    try variables.put("tweet_id", .{ .string = "12345" });
+    var variables = json.ObjectMap.empty;
+    try variables.put(alloc, "tweet_id", .{ .string = "12345" });
 
     const body = try client.buildPostBody(.favorite_tweet, .{ .object = variables }, true);
     // Should contain queryId and variables
